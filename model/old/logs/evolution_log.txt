@@ -1,0 +1,56 @@
+
+=== New Simulation 2024-11-04T19:30:02.472 ===
+Number of generations: 40
+Mutation rate: 0.05
+Number of construals: 256
+
+=== Simulation Complete ===
+
+
+=== New Simulation 2024-11-04T19:30:13.950 ===
+Number of generations: 40
+Mutation rate: 0.05
+Number of construals: 256
+
+=== Simulation Complete ===
+
+
+=== New Simulation 2024-11-04T19:30:14.474 ===
+Number of generations: 40
+Mutation rate: 0.05
+Number of construals: 256
+
+=== Simulation Complete ===
+
+
+=== New Simulation 2024-11-04T19:30:15.709 ===
+Number of generations: 100
+Mutation rate: 0.05
+Number of construals: 32768
+
+=== Simulation Complete ===
+
+
+=== New Simulation 2024-11-05T21:02:20.350 ===
+Number of generations: 20
+Mutation rate: 0.05
+Number of construals: 256
+
+=== Simulation Complete ===
+
+
+=== New Simulation 2024-11-05T21:02:21.243 ===
+Number of generations: 20
+Mutation rate: 0.05
+Number of construals: 256
+
+=== Simulation Complete ===
+
+
+=== New Simulation 2024-11-05T21:02:21.268 ===
+Number of generations: 20
+Mutation rate: 0.05
+Number of construals: 256
+
+=== Simulation Complete ===
+
