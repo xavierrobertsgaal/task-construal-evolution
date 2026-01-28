@@ -118,7 +118,7 @@ function run_simulation(; config::AbstractSimulationConfig=DEFAULT_CONFIG, verbo
         pedagogical_model = nothing
     else
         inference = MeanFieldApprox(n_samples=config.n_samples)
-        selection_model = SelectionModel(scale=config.selection_scale, 
+        selection_model = SelectionModel(temperature=config.selection_temperature, 
                                           mutation_rate=config.mutation_rate)
         pedagogical_model = PedagogicalModel(threshold=config.pedagogical_threshold,
                                               learning_rate=config.pedagogical_learning_rate)
@@ -138,7 +138,7 @@ function run_simulation(; config::AbstractSimulationConfig=DEFAULT_CONFIG, verbo
     # Run selection evolution
     if verbose
         println("\n" * "=" ^ 70)
-        println("SELECTION MODEL (scale=$(config.selection_scale))")
+        println("SELECTION MODEL (temperature=$(config.selection_temperature))")
         println("=" ^ 70)
     end
     
@@ -161,7 +161,7 @@ function run_simulation(; config::AbstractSimulationConfig=DEFAULT_CONFIG, verbo
                                                   main_path_mask, shortcut_mask,
                                                   g, edges_vec, costs, tasks, task_probs;
                                                   planner=planner, cost_per_node=config.cost_per_node,
-                                                  n_gen=config.n_gen, scale=1.0,  # Softmax with β=1
+                                                  n_gen=config.n_gen, temperature=config.selection_temperature,
                                                   initial_state=(config.initial_state isa Symbol ? config.initial_state : :uniform),
                                                   verbose=true)  # Enable to debug why probabilities drop
         else
@@ -267,7 +267,7 @@ function print_summary(results; config::AbstractSimulationConfig=DEFAULT_CONFIG)
     println("=" ^ 70)
     
     if config isa SimplifiedGraphConfig
-        println("\nSELECTION (gen $(config.n_gen), scale=$(config.selection_scale)):")
+        println("\nSELECTION (gen $(config.n_gen), temperature=$(config.selection_temperature)):")
         for planner in config.planners
             main_path = mean([h.backbone_retention[end] for h in results.selection[planner]])
             sc = mean([h.shortcut_retention[end] for h in results.selection[planner]])
@@ -286,7 +286,7 @@ function print_summary(results; config::AbstractSimulationConfig=DEFAULT_CONFIG)
             end
         end
     else
-        println("\nSELECTION (gen $(config.n_gen), scale=$(config.selection_scale)):")
+        println("\nSELECTION (gen $(config.n_gen), temperature=$(config.selection_temperature)):")
         for planner in config.planners
             bb = mean([h.backbone_retention[end] for h in results.selection[planner]])
             sc = mean([h.shortcut_retention[end] for h in results.selection[planner]])
@@ -531,66 +531,12 @@ function load_edge_probs_csv(filepath, backbone_mask, shortcut_mask, entry_mask,
 end
 
 # ============================================================================
-# MAIN ENTRY POINT
+# EXAMPLE: Sensitivity Analysis
 # ============================================================================
 
-# """
-#     main(; config::AbstractSimulationConfig=DEFAULT_CONFIG)
 
-# Run the full simulation pipeline: execute simulation, print summary, save data, and generate plots.
-# """
-# function main(; config::AbstractSimulationConfig=DEFAULT_CONFIG)
-#     isdir("plots") || mkdir("plots")
-    
-#     results = run_simulation(config=config)
-#     print_summary(results; config=config)
-    
-#     println("\nSaving data...")
-#     data = collect_plot_data(results; config=config)
-#     save_csv(data, "plots/evolution_data.csv")
-#     println("  → plots/evolution_data.csv")
-    
-#     save_edge_probs_csv(results, "plots/edge_probs.csv")
-#     println("  → plots/edge_probs.csv")
-    
-#     println("\nGenerating line plots...")
-#     create_plots(data; config=config)
-    
-#     if config isa SimplifiedGraphConfig
-#         println("\nGenerating simplified graph visualizations...")
-#         # Need to recreate graph to get masks and edges for plotting
-#         g, edges_vec, costs, masks, tasks, task_probs = create_graph_and_tasks(config; verbose=false)
-#         create_simplified_graph_plots(results, masks.main_path, masks.shortcut, edges_vec, config; gens_to_plot=5)
-#     else
-#         println("\nGenerating graph visualizations...")
-#         create_graph_plots(config.n_gen)
-#     end
-    
-#     println("\nGenerating edge trajectory plot...")
-#     create_edge_trajectory_plot()
-    
-#     println("\nDone!")
-# end
-
-
-# # Run the simulation with the simplified graph config
-# config = SimplifiedGraphConfig(n_gen=30, cost_per_node=0.001, selection_scale=0.5, mutation_rate=0.05, pedagogical_threshold=5.0, pedagogical_learning_rate=0.5, selection_level=:construal, n_seeds=50, n_samples=200, max_steps=100, initial_state=:full, backbone_cost=1.0, planners=[:bestfirst_fwd])
-# results = run_simulation(config=config)
-# data = collect_plot_data(results; config=config)
-# create_plots(data; config=config)
-# if config isa SimplifiedGraphConfig
-#     g, edges_vec, costs, masks, tasks, task_probs = create_graph_and_tasks(config; verbose=false)
-#     create_simplified_graph_plots(results, masks.main_path, masks.shortcut, edges_vec, config; gens_to_plot=[0,5,10,15,20,25,30])
-# else
-#     create_graph_plots(config.n_gen)
-#     create_edge_trajectory_plot()
-# end
-
-# if abspath(PROGRAM_FILE) == @__FILE__
-#     main()
-# end
-
-# Plot the shortcut sensitivity
-config_base = SimplifiedGraphConfig(n_gen=30, cost_per_node=0.6, selection_scale=0.5, mutation_rate=0.05, pedagogical_threshold=5.0, pedagogical_learning_rate=0.5, selection_level=:construal, n_seeds=50, n_samples=200, max_steps=100, initial_state=:full, backbone_cost=1.0, planners=[:bestfirst_fwd])
-cost_per_node_values = 0.0:0.01:1.0
-plot_shortcut_sensitivity(config_base, cost_per_node_values)
+config_base = SimplifiedGraphConfig(n_gen=25, cost_per_node=0.6, mutation_rate=0.05, pedagogical_threshold=5.0, pedagogical_learning_rate=0.5, selection_level=:construal, n_seeds=50, n_samples=50, max_steps=100, initial_state=:full, backbone_cost=1.0, planners=[:bestfirst_fwd])
+cost_per_node_values = 0.0:0.1:1.0
+data = collect_sensitivity_data(config_base, cost_per_node_values; n_seeds=50)
+plot_shortcut_sensitivity(data; output_file="plots/shortcut_sensitivity.png")
+plot_full_construal_sensitivity(data; output_file="plots/full_construal_sensitivity.png")

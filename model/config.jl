@@ -27,7 +27,7 @@ struct DetourTrapConfig <: AbstractSimulationConfig
     # Essential parameters
     n_gen::Int
     cost_per_node::Float64
-    selection_scale::Float64
+    selection_temperature::Float64
     mutation_rate::Float64
     pedagogical_threshold::Float64
     pedagogical_learning_rate::Float64
@@ -61,7 +61,7 @@ struct SimplifiedGraphConfig <: AbstractSimulationConfig
     # Essential parameters
     n_gen::Int
     cost_per_node::Float64
-    selection_scale::Float64
+    selection_temperature::Float64
     mutation_rate::Float64
     pedagogical_threshold::Float64
     pedagogical_learning_rate::Float64
@@ -90,7 +90,7 @@ function DetourTrapConfig(;
     # Essential parameters
     n_gen = 20,
     cost_per_node = 0.1,
-    selection_scale = 0.2,
+    selection_temperature = 5.0,  # matches old scale=0.2: exp(-cost/0.2) = exp(-cost*5)
     mutation_rate = 0.05,
     pedagogical_threshold = 5.0,
     pedagogical_learning_rate = 0.5,
@@ -120,7 +120,7 @@ function DetourTrapConfig(;
     
     return DetourTrapConfig(
         n_gen, cost_per_node,
-        selection_scale, mutation_rate,
+        selection_temperature, mutation_rate,
         pedagogical_threshold, pedagogical_learning_rate,
         selection_level,
         n_seeds, n_samples, max_steps, stuck_penalty, initial_state,
@@ -141,7 +141,7 @@ function SimplifiedGraphConfig(;
     # Essential parameters
     n_gen = 20,
     cost_per_node = 0.1,
-    selection_scale = 0.2,
+    selection_temperature = 5.0,  # matches old scale=0.2: exp(-cost/0.2) = exp(-cost*5)
     mutation_rate = 0.05,
     pedagogical_threshold = 5.0,
     pedagogical_learning_rate = 0.5,
@@ -161,7 +161,7 @@ function SimplifiedGraphConfig(;
 )
     return SimplifiedGraphConfig(
         n_gen, cost_per_node,
-        selection_scale, mutation_rate,
+        selection_temperature, mutation_rate,
         pedagogical_threshold, pedagogical_learning_rate,
         selection_level,
         n_seeds, n_samples, max_steps, initial_state,
@@ -182,7 +182,7 @@ function print_parameter_summary(config::AbstractSimulationConfig)
     
     println("\nEssential Parameters (affect core model behavior):")
     println("  Evolution: n_gen=$(config.n_gen), cost_per_node=$(config.cost_per_node)")
-    println("  Selection: scale=$(config.selection_scale), mutation_rate=$(config.mutation_rate), level=$(config.selection_level)")
+    println("  Selection: temperature=$(config.selection_temperature), mutation_rate=$(config.mutation_rate), level=$(config.selection_level)")
     println("  Pedagogical: threshold=$(config.pedagogical_threshold), learning_rate=$(config.pedagogical_learning_rate)")
     
     if config isa DetourTrapConfig
@@ -214,7 +214,7 @@ function with_config(base::AbstractSimulationConfig; kwargs...)
         fields = Dict(
             :n_gen => base.n_gen,
             :cost_per_node => base.cost_per_node,
-            :selection_scale => base.selection_scale,
+            :selection_temperature => base.selection_temperature,
             :mutation_rate => base.mutation_rate,
             :pedagogical_threshold => base.pedagogical_threshold,
             :pedagogical_learning_rate => base.pedagogical_learning_rate,
@@ -241,7 +241,7 @@ function with_config(base::AbstractSimulationConfig; kwargs...)
         fields = Dict(
             :n_gen => base.n_gen,
             :cost_per_node => base.cost_per_node,
-            :selection_scale => base.selection_scale,
+            :selection_temperature => base.selection_temperature,
             :mutation_rate => base.mutation_rate,
             :pedagogical_threshold => base.pedagogical_threshold,
             :pedagogical_learning_rate => base.pedagogical_learning_rate,

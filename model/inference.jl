@@ -196,13 +196,12 @@ Enumerate all valid construals and compute average journey cost for each.
 
 Returns:
 - construals: All valid construals (main path + combinations of shortcut edges)
-- costs: Average journey cost for each construal (used for softmax selection with β=1)
+- costs: Average journey cost for each construal
 """
 function estimate_construal_fitness(inference::EnumerativeInference,
                                     main_path_mask::BitVector, shortcut_mask::BitVector,
                                     full_graph, full_edges, edge_costs,
-                                    tasks, task_probs, planner::Symbol, cost_per_node::Float64;
-                                    scale::Float64=1.0)  # Not used, kept for compatibility
+                                    tasks, task_probs, planner::Symbol, cost_per_node::Float64)
     n_edges = length(full_edges)
     
     # Enumerate all construals

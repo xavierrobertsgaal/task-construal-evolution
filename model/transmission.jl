@@ -18,21 +18,24 @@ using Random
 
 export SelectionModel, PedagogicalModel, ConstrualSelectionModel
 export evolve!, run_evolution, run_evolution_construal, EvolutionHistory
-export analyze_edge_retention, final_edge_probs, update_construal_probs, update_construal_probs_selection_only
+export has_construal_level, full_construal_retention_at
 
 # ============================================================================
 # EVOLUTION HISTORY
 # ============================================================================
 
 """
-Container for tracking evolution history with per-edge probabilities.
+Container for tracking evolution history.
 
-Tracks three edge categories:
-- backbone: main path edges (should be retained)
-- shortcut: beneficial off-backbone edges (should be retained)
-- trap: harmful detour edges (should be dropped)
+Edge-level (non-enumerative): state is edge_probs per generation; retention vectors
+are stored directly.
+
+Construal-level (enumerative): state is construal_probs per generation plus a lookup
+construals (construal i -> edges). edge_probs and retention are derived and stored
+so existing consumers work unchanged. Full construal retention is derived via
+full_construal_retention_at(history, gen_idx).
 """
-struct EvolutionHistory
+mutable struct EvolutionHistory
     generations::Vector{Int}
     edge_probs::Vector{Vector{Float64}}
     backbone_retention::Vector{Float64}
@@ -40,40 +43,58 @@ struct EvolutionHistory
     entry_retention::Vector{Float64}
     continuation_retention::Vector{Float64}
     total_edges::Vector{Float64}
+    construal_probs_history::Vector{Vector{Float64}}  # empty when edge-level
+    construals::Vector{BitVector}                     # lookup: construal i -> edges; empty when edge-level
+    full_construal_idx::Int                           # index of full construal; 0 when edge-level
 end
 
 function EvolutionHistory(backbone_mask::BitVector, shortcut_mask::BitVector, entry_mask::BitVector, continuation_mask::BitVector)
-    EvolutionHistory(Int[], Vector{Float64}[], Float64[], Float64[], Float64[], Float64[], Float64[])
+    EvolutionHistory(Int[], Vector{Float64}[], Float64[], Float64[], Float64[], Float64[], Float64[],
+                     Vector{Vector{Float64}}[], BitVector[], 0)
 end
 
-function record!(history::EvolutionHistory, gen::Int, edge_probs::Vector{Float64}, 
-                 backbone_mask::BitVector, shortcut_mask::BitVector, entry_mask::BitVector, continuation_mask::BitVector)
+function record!(history::EvolutionHistory, gen::Int, edge_probs::Vector{Float64},
+                 backbone_mask::BitVector, shortcut_mask::BitVector, entry_mask::BitVector, continuation_mask::BitVector;
+                 construal_probs::Union{Nothing, Vector{Float64}}=nothing,
+                 construals_lookup::Union{Nothing, Vector{BitVector}}=nothing,
+                 full_construal_idx::Int=0)
     push!(history.generations, gen)
     push!(history.edge_probs, copy(edge_probs))
     push!(history.backbone_retention, mean(edge_probs[backbone_mask]))
-    
-    # Shortcuts are non-backbone edges marked as shortcuts
     if any(shortcut_mask)
         push!(history.shortcut_retention, mean(edge_probs[shortcut_mask]))
     else
         push!(history.shortcut_retention, 0.0)
     end
-    
-    # Entry edges: connect backbone to detour (purple, 0.6 cost)
     if any(entry_mask)
         push!(history.entry_retention, mean(edge_probs[entry_mask]))
     else
         push!(history.entry_retention, 0.0)
     end
-    
-    # Continuation edges: within detour paths (red, 2.0 cost)
     if any(continuation_mask)
         push!(history.continuation_retention, mean(edge_probs[continuation_mask]))
     else
         push!(history.continuation_retention, 0.0)
     end
-    
     push!(history.total_edges, sum(edge_probs))
+    if construal_probs !== nothing
+        push!(history.construal_probs_history, copy(construal_probs))
+        if construals_lookup !== nothing && isempty(history.construals)
+            append!(history.construals, construals_lookup)
+            history.full_construal_idx = full_construal_idx
+        end
+    end
+end
+
+"""True when history was recorded from construal-level evolution (enumerative)."""
+has_construal_level(history::EvolutionHistory) = !isempty(history.construal_probs_history)
+
+"""P(full construal) at generation gen_idx; nothing when edge-level or no full construal."""
+function full_construal_retention_at(history::EvolutionHistory, gen_idx::Int)
+    if !has_construal_level(history) || history.full_construal_idx < 1 || gen_idx > length(history.construal_probs_history)
+        return nothing
+    end
+    return history.construal_probs_history[gen_idx][history.full_construal_idx]
 end
 
 function final_edge_probs(history::EvolutionHistory)
@@ -104,43 +125,44 @@ end
 # ============================================================================
 
 """
-Selection-based cultural transmission.
+Selection-based cultural transmission (edge-level).
 
 Edges with higher benefit (cost reduction) are more likely to survive.
-Update rule: p'_e = sigmoid(mean_benefit / scale)
+Fitness = exp(benefit * temperature), normalized across edges.
 
 Parameters:
-- scale: Temperature for sigmoid (smaller = stronger selection)
+- temperature: Selection strength (higher = stronger selection)
 - mutation_rate: Probability of bitflip mutation (with floor/ceiling at μ and 1-μ)
 """
 struct SelectionModel
-    scale::Float64
+    temperature::Float64
     mutation_rate::Float64
 end
 
-SelectionModel(; scale::Float64=10.0, mutation_rate::Float64=0.05) =
-    SelectionModel(scale, mutation_rate)
+SelectionModel(; temperature::Float64=1.0, mutation_rate::Float64=0.05) =
+    SelectionModel(temperature, mutation_rate)
 
 """
 Apply selection update given precomputed benefits.
 
-Note: Selection only acts on edges that have measurable benefits. If an edge
-is never used by the planner (e.g., trap edges avoided by bestfirst), its
-benefit will be near zero, so selection won't strongly favor or disfavor it.
-The mutation floor (μ) prevents probabilities from going below μ or above 1-μ.
+Uses softmax over benefits: P(edge_e) ∝ exp(mean_benefit_e * temperature)
+Then applies mutation floor/ceiling.
 """
 function update_probs(model::SelectionModel, edge_probs::Vector{Float64}, 
                       benefits::Matrix{Float64})
-    # Aggregate: sigmoid of mean benefit
-    # If mean_ben ≈ 0 (edge not used), sigmoid(0) = 0.5, so prob stays ~0.5
-    # If mean_ben < 0 (edge harmful), sigmoid pushes prob toward 0
-    # If mean_ben > 0 (edge helpful), sigmoid pushes prob toward 1
     mean_ben = vec(mean(benefits, dims=2))
-    new_probs = 1.0 ./ (1.0 .+ exp.(-mean_ben ./ model.scale))
+    
+    # Softmax selection: higher benefit = higher probability
+    fitness = exp.(mean_ben .* model.temperature)
+    # Normalize to [0,1] by dividing by max (keeps relative ordering)
+    max_fit = maximum(fitness)
+    if max_fit > 0
+        new_probs = fitness ./ (fitness .+ max_fit)  # maps to (0, 0.5] for typical, higher for beneficial
+    else
+        new_probs = fill(0.5, length(edge_probs))
+    end
     
     # Mutation: bitflip with mutation floor/ceiling
-    # Formula: p' = p * (1 - 2μ) + μ
-    # This ensures floor of μ and ceiling of 1-μ
     μ = model.mutation_rate
     new_probs .= new_probs .* (1 - 2μ) .+ μ
     clamp!(new_probs, μ, 1.0 - μ)
@@ -249,13 +271,14 @@ This captures the idea that:
 Returns normalized probability distribution over construals.
 """
 function update_construal_probs(old_probs::Vector{Float64}, costs::Vector{Float64}, 
-                                construals::Vector{BitVector}, shortcut_mask::BitVector, μ::Float64)
+                                construals::Vector{BitVector}, shortcut_mask::BitVector, μ::Float64;
+                                temperature::Float64=1.0)
     n_construals = length(construals)
     
-    # Step 1: Wright-Fisher selection with softmax fitness (inverse temperature β=1)
+    # Step 1: Wright-Fisher selection with softmax fitness
     # p'_i = (p_i × fitness_i) / Σ_j (p_j × fitness_j)
-    # where fitness_i = exp(-β × cost_i) with β=1
-    fitness = exp.(-costs)  # β=1, so exp(-1 × cost)
+    # fitness_i = exp(-cost_i * temperature); higher temperature = stronger selection
+    fitness = exp.(-costs .* temperature)
     post_selection = old_probs .* fitness
     total_fitness = sum(post_selection)
     if total_fitness ≈ 0.0
@@ -300,32 +323,6 @@ function update_construal_probs(old_probs::Vector{Float64}, costs::Vector{Float6
     new_probs ./= sum(new_probs)
     
     return new_probs
-end
-
-"""
-    update_construal_probs_selection_only(old_probs::Vector{Float64}, costs::Vector{Float64})
-
-Wright-Fisher selection step only (no mutation).
-
-Computes: p'_i = (p_i × fitness_i) / Σ_j (p_j × fitness_j)
-where fitness_i = exp(-cost_i)
-
-Used when mutation is applied at the edge level after construal-level selection.
-"""
-function update_construal_probs_selection_only(old_probs::Vector{Float64}, costs::Vector{Float64})
-    n_construals = length(old_probs)
-    
-    # Wright-Fisher selection with softmax fitness (inverse temperature β=1)
-    fitness = exp.(-costs)
-    post_selection = old_probs .* fitness
-    total_fitness = sum(post_selection)
-    
-    if total_fitness ≈ 0.0
-        # If all fitness values are ~0, use uniform
-        return fill(1.0 / n_construals, n_construals)
-    else
-        return post_selection ./ total_fitness
-    end
 end
 
 # ============================================================================
@@ -402,7 +399,7 @@ end
 """
     run_evolution_construal(model::ConstrualSelectionModel, inference::EnumerativeInference,
                             main_path_mask, shortcut_mask, full_graph, full_edges, edge_costs,
-                            tasks, task_probs; planner, cost_per_node, n_gen, scale, verbose)
+                            tasks, task_probs; planner, cost_per_node, n_gen, temperature, verbose)
                             -> (final_construal_probs, history)
 
 Run cultural evolution at the construal level using enumerative fitness.
@@ -411,7 +408,7 @@ Parameters:
 - main_path_mask: Edges that must be in all construals
 - shortcut_mask: Edges that can vary
 - cost_per_node: Cost per node expanded during planning
-- scale: Temperature parameter for fitness function (exp(-cost/scale))
+- temperature: Selection strength; higher temperature = stronger selection
 - initial_construal_probs: Initial probability distribution over construals (default: uniform)
 """
 function run_evolution_construal(model::ConstrualSelectionModel,
@@ -421,15 +418,14 @@ function run_evolution_construal(model::ConstrualSelectionModel,
                                  planner::Symbol=:bestfirst_fwd,
                                  cost_per_node::Float64=0.1,
                                  n_gen::Int=80,
-                                 scale::Float64=1.0,  # Not used (softmax with β=1), kept for compatibility
+                                 temperature::Float64=1.0,
                                  initial_construal_probs::Vector{Float64}=Float64[],
                                  initial_state::Symbol=:uniform,  # :uniform or :full
                                  verbose::Bool=false)
     # Enumerate all construals and compute costs (for softmax selection)
     construals, costs = estimate_construal_fitness(inference, main_path_mask, shortcut_mask,
                                                     full_graph, full_edges, edge_costs,
-                                                    tasks, task_probs, planner, cost_per_node;
-                                                    scale=scale)
+                                                    tasks, task_probs, planner, cost_per_node)
     
     n_construals = length(construals)
     
@@ -450,69 +446,30 @@ function run_evolution_construal(model::ConstrualSelectionModel,
         construal_probs = fill(1.0 / n_construals, n_construals)
     end
     
-    # Create history (convert construal probs to edge probs for compatibility)
     n_edge = length(full_edges)
-    edge_probs_from_construals = [sum(construal_probs[i] * construals[i][e] for i in 1:n_construals) 
-                                   for e in 1:n_edge]
-    
-    # Use main_path_mask as backbone_mask for history recording (main_path is always included)
+    full_construal_idx = findfirst(c -> all(c[shortcut_mask]), construals)
+    edge_probs_from_construals = [sum(construal_probs[i] * construals[i][e] for i in 1:n_construals) for e in 1:n_edge]
     backbone_mask = main_path_mask
     entry_mask = falses(n_edge)
     continuation_mask = falses(n_edge)
-    
     history = EvolutionHistory(backbone_mask, shortcut_mask, entry_mask, continuation_mask)
-    record!(history, 0, edge_probs_from_construals, backbone_mask, shortcut_mask, entry_mask, continuation_mask)
+    record!(history, 0, edge_probs_from_construals, backbone_mask, shortcut_mask, entry_mask, continuation_mask;
+            construal_probs=construal_probs, construals_lookup=construals,
+            full_construal_idx=full_construal_idx === nothing ? 0 : full_construal_idx)
     
     if verbose
         println("  Construal costs: ", [round(c, digits=2) for c in costs])
         println("  Cost range: ", round(minimum(costs), digits=2), " to ", round(maximum(costs), digits=2))
-        println("  Softmax weights (exp(-cost)): ", [round(exp(-c), digits=6) for c in costs])
+        println("  Fitness (exp(-cost*T), T=$temperature): ", [round(exp(-c * temperature), digits=6) for c in costs])
         println("  Initial construal probs: ", [round(p, digits=3) for p in construal_probs])
     end
     
     for gen in 1:n_gen
-        # Step 1: Selection at construal level
-        construal_probs = update_construal_probs_selection_only(construal_probs, costs)
-        
-        # Step 2: Convert to edge probabilities
-        edge_probs_from_construals = [sum(construal_probs[i] * construals[i][e] for i in 1:n_construals) 
-                                       for e in 1:n_edge]
-        
-        # Step 3: Apply mutation at edge level (only shortcut edges)
-        # Mutation formula: p' = p * (1 - 2μ) + μ
-        # This ensures floor of μ and ceiling of 1-μ
-        μ = model.mutation_rate
-        for e_idx in findall(shortcut_mask)
-            edge_probs_from_construals[e_idx] = edge_probs_from_construals[e_idx] * (1 - 2μ) + μ
-            edge_probs_from_construals[e_idx] = clamp(edge_probs_from_construals[e_idx], μ, 1.0 - μ)
-        end
-        
-        # Step 4: Convert back to construal probabilities for next generation
-        # This is needed because we need construal_probs for the next selection step
-        # We reconstruct construal probs from edge probs by finding the construal that best matches
-        # Actually, we can't perfectly reconstruct, so we use a different approach:
-        # Update construal probs based on how well each construal matches the edge probs
-        # But wait - we need construal_probs for selection. Let me think...
-        # Actually, we should keep track of both. But for now, let's update construal_probs
-        # to be consistent with the edge_probs (weighted by how well each construal matches)
-        for (i, construal) in enumerate(construals)
-            # Probability of this construal = product of edge probabilities
-            # For edges in construal: use edge_prob, for edges not in construal: use 1 - edge_prob
-            prob = 1.0
-            for e_idx in findall(shortcut_mask)
-                if construal[e_idx]
-                    prob *= edge_probs_from_construals[e_idx]
-                else
-                    prob *= (1.0 - edge_probs_from_construals[e_idx])
-                end
-            end
-            # Main path edges are always included, so they contribute 1.0
-            construal_probs[i] = prob
-        end
-        # Normalize
-        construal_probs ./= sum(construal_probs)
-        
-        record!(history, gen, edge_probs_from_construals, backbone_mask, shortcut_mask, entry_mask, continuation_mask)
+        construal_probs = update_construal_probs(construal_probs, costs, construals, shortcut_mask, model.mutation_rate; temperature=temperature)
+        edge_probs_from_construals = [sum(construal_probs[i] * construals[i][e] for i in 1:n_construals) for e in 1:n_edge]
+        record!(history, gen, edge_probs_from_construals, backbone_mask, shortcut_mask, entry_mask, continuation_mask;
+                construal_probs=construal_probs, construals_lookup=construals,
+                full_construal_idx=full_construal_idx === nothing ? 0 : full_construal_idx)
         
         if verbose && gen % (n_gen ÷ 4) == 0
             shortcut_prob = mean(edge_probs_from_construals[shortcut_mask])
