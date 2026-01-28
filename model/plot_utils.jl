@@ -8,19 +8,22 @@ This module provides all visualization functions using R via RCall:
 
 using RCall
 
-export create_plots, create_graph_plots, create_edge_trajectory_plot
+# Import config types (assumes config.jl is included before this)
+# SimplifiedGraphConfig and DetourTrapConfig should be available
+
+export create_plots, create_graph_plots, create_edge_trajectory_plot, plot_simplified_graph, create_simplified_graph_plots
 
 # ============================================================================
 # LINE PLOTS (edge retention over generations)
 # ============================================================================
 
 """
-    create_plots(data)
+    create_plots(data; config::AbstractSimulationConfig)
 
 Generate line plots showing edge retention over generations.
 Requires: data from collect_plot_data()
 """
-function create_plots(data)
+function create_plots(data; config::AbstractSimulationConfig)
     gen = [d.gen for d in data]
     model = [d.model for d in data]
     algo = [d.algo for d in data]
@@ -28,6 +31,10 @@ function create_plots(data)
     edge = [d.edge_type for d in data]
     mn = [d.mean for d in data]
     se = [d.se for d in data]
+    
+    is_simplified = config isa SimplifiedGraphConfig
+    
+    @rput gen model algo dir edge mn se is_simplified
     
     R"""
     library(ggplot2)
@@ -37,7 +44,16 @@ function create_plots(data)
                      direction=$dir, edge_type=$edge, mean=$mn, se=$se)
     df$planner <- paste(df$algorithm, df$direction, sep="_")
     df$planner[df$algorithm == "random"] <- "random"
-    df$edge_type <- factor(df$edge_type, levels=c("backbone", "shortcut", "entry", "continuation"))
+    
+    if ($is_simplified) {
+        # Simplified graph: main_path and shortcut only
+        df$edge_type <- factor(df$edge_type, levels=c("main_path", "shortcut"))
+        color_vals <- c("main_path"="#2166AC", "shortcut"="#4DAF4A")
+    } else {
+        # Detour trap graph: all edge types
+        df$edge_type <- factor(df$edge_type, levels=c("backbone", "shortcut", "entry", "continuation"))
+        color_vals <- c("backbone"="#2166AC", "shortcut"="#4DAF4A", "entry"="#984EA3", "continuation"="#B2182B")
+    }
     
     # Selection evolution by planner
     p1 <- df |> filter(model == "selection") |>
@@ -45,8 +61,8 @@ function create_plots(data)
         geom_ribbon(aes(ymin=pmax(0, mean-se), ymax=pmin(1, mean+se)), alpha=0.2, color=NA) +
         geom_line(linewidth=0.8) +
         facet_wrap(~planner, ncol=3) +
-        scale_color_manual(values=c("backbone"="#2166AC", "shortcut"="#4DAF4A", "entry"="#984EA3", "continuation"="#B2182B")) +
-        scale_fill_manual(values=c("backbone"="#2166AC", "shortcut"="#4DAF4A", "entry"="#984EA3", "continuation"="#B2182B")) +
+        scale_color_manual(values=color_vals) +
+        scale_fill_manual(values=color_vals) +
         scale_y_continuous(limits=c(0, 1), labels=scales::percent) +
         labs(x="Generation", y="Edge Retention", title="Selection Model",
              color="Edge Type", fill="Edge Type") +
@@ -60,7 +76,7 @@ function create_plots(data)
         ggplot(aes(x=generation, y=mean, color=edge_type, linetype=model_label)) +
         geom_line(linewidth=0.8) +
         facet_wrap(~algorithm, ncol=2) +
-        scale_color_manual(values=c("backbone"="#2166AC", "shortcut"="#4DAF4A", "entry"="#984EA3", "continuation"="#B2182B")) +
+        scale_color_manual(values=color_vals) +
         scale_y_continuous(limits=c(0, 1), labels=scales::percent) +
         labs(x="Generation", y="Edge Retention", title="Selection vs Pedagogical",
              color="Edge Type", linetype="Model") +
@@ -86,15 +102,31 @@ Uses R with igraph for maximum visual distinction.
 Reads from: plots/edge_probs.csv
 Outputs to: plots/graphs/
 """
-function create_graph_plots(n_gen::Int)
-    gens_to_plot = [0, n_gen ÷ 2, n_gen]
+function create_graph_plots(n_gen::Int; gens_to_plot::Union{Int, Vector{Int}}=3, output_dir::String="plots/graphs")
+    if gens_to_plot isa Int
+        n_graphs = gens_to_plot
+        if n_graphs <= 1
+            gens_to_plot_vec = [0]
+        else
+            step = n_gen ÷ (n_graphs - 1)
+            gens_to_plot_vec = [i * step for i in 0:(n_graphs-1)]
+            # Ensure final generation is included
+            if gens_to_plot_vec[end] != n_gen
+                gens_to_plot_vec[end] = n_gen
+            end
+        end
+    else
+        gens_to_plot_vec = gens_to_plot
+    end
+    
+    @rput gens_to_plot_vec output_dir
     
     R"""
     library(tidyverse)
     library(igraph)
     
     CSV_FILE <- "plots/edge_probs.csv"
-    OUTPUT_DIR <- "plots/graphs"
+    OUTPUT_DIR <- $output_dir
     N_NODES <- 29
     
     dir.create(OUTPUT_DIR, showWarnings = FALSE, recursive = TRUE)
@@ -102,7 +134,7 @@ function create_graph_plots(n_gen::Int)
     cat("Loading edge probability data...\n")
     df <- read_csv(CSV_FILE, col_types = "cciiid", show_col_types = FALSE)
     
-    gens_to_plot <- c($gens_to_plot)
+    gens_to_plot <- c($gens_to_plot_vec)
     cat(sprintf("Generations to plot: %s\n", paste(gens_to_plot, collapse=", ")))
     
     # Average probabilities across seeds
@@ -464,5 +496,253 @@ function create_edge_trajectory_plot()
     cat("✓ Edge trajectory plot complete!\n")
     invisible(NULL)
     """
+    return nothing
+end
+
+# ============================================================================
+# SIMPLIFIED GRAPH VISUALIZATION (using ggraph)
+# ============================================================================
+
+"""
+    plot_simplified_graph(results, main_path_mask, shortcut_mask, edges_vec, 
+                          model_name, planner_name, gen; output_dir="plots/graphs")
+
+Create a ggraph visualization of the simplified graph structure showing edge inclusion probabilities.
+
+Parameters:
+- results: SimulationResults containing evolution histories
+- main_path_mask: BitVector marking main path edges
+- shortcut_mask: BitVector marking shortcut edges  
+- edges_vec: Vector of edges in the graph
+- model_name: "selection" or "pedagogical"
+- planner_name: Symbol like :bestfirst_fwd
+- gen: Generation to plot
+- output_dir: Directory to save plot
+"""
+function plot_simplified_graph(results, main_path_mask::BitVector, shortcut_mask::BitVector,
+                               edges_vec, model_name::String, planner_name::Symbol, gen::Int;
+                               output_dir::String="plots/graphs")
+    # Get edge probabilities for this model/planner/generation
+    histories = model_name == "selection" ? results.selection : results.pedagogical
+    if !haskey(histories, planner_name) || isempty(histories[planner_name])
+        @warn "No data for $model_name/$planner_name"
+        return nothing
+    end
+    
+    # Average across seeds
+    gen_idx = findfirst(g -> g == gen, histories[planner_name][1].generations)
+    if gen_idx === nothing
+        @warn "Generation $gen not found in history"
+        return nothing
+    end
+    
+    edge_probs = [mean([h.edge_probs[gen_idx][i] for h in histories[planner_name]]) 
+                   for i in 1:length(edges_vec)]
+    
+    # Prepare data for R
+    from_nodes = Int[]
+    to_nodes = Int[]
+    edge_types = String[]
+    probs = Float64[]
+    edge_indices = Int[]
+    
+    for (i, e) in enumerate(edges_vec)
+        push!(from_nodes, src(e))
+        push!(to_nodes, dst(e))
+        if shortcut_mask[i]
+            push!(edge_types, "shortcut")
+        elseif main_path_mask[i]
+            push!(edge_types, "main_path")
+        else
+            push!(edge_types, "goal")
+        end
+        push!(probs, edge_probs[i])
+        push!(edge_indices, i)
+    end
+    
+    # Get unique nodes
+    all_nodes = unique(vcat(from_nodes, to_nodes))
+    n_nodes = length(all_nodes)
+    
+    # Convert Symbol to String for R
+    planner_name_str = string(planner_name)
+    
+    @rput from_nodes to_nodes edge_types probs edge_indices all_nodes n_nodes model_name planner_name_str gen output_dir
+    
+    R"""
+    library(igraph)
+    library(ggraph)
+    library(ggplot2)
+    library(dplyr)
+    
+    # Create edge data frame
+    edges_df <- data.frame(
+        from = match(from_nodes, all_nodes),
+        to = match(to_nodes, all_nodes),
+        type = edge_types,
+        prob = probs,
+        edge_idx = edge_indices
+    )
+    
+    # Create node data frame
+    nodes_df <- data.frame(
+        id = 1:n_nodes,
+        name = as.character(all_nodes)
+    )
+    
+    # Create igraph object
+    g <- graph_from_data_frame(edges_df, vertices = nodes_df, directed = TRUE)
+    
+    # Use linear layout with manual node positions
+    # Main path: 1 -> 2 -> 3 -> 4 (horizontal, bottom)
+    # Shortcut: 1 -> 5 -> 6 -> 7 (arc above main path)
+    # Goals: 4 -> 7, 8, 9 (fan out from 4)
+    
+    layout_coords <- matrix(0, nrow = n_nodes, ncol = 2)
+    for (i in 1:n_nodes) {
+        node_id <- all_nodes[i]
+        if (node_id == 1) {
+            layout_coords[i, ] <- c(0, 0)  # Start
+        } else if (node_id == 2) {
+            layout_coords[i, ] <- c(1, 0)  # Main path
+        } else if (node_id == 3) {
+            layout_coords[i, ] <- c(2, 0)  # Main path
+        } else if (node_id == 4) {
+            layout_coords[i, ] <- c(3, 0)  # Hub - branches to goals
+        } else if (node_id == 5) {
+            layout_coords[i, ] <- c(0.5, 1)  # Shortcut start (arc above)
+        } else if (node_id == 6) {
+            layout_coords[i, ] <- c(1.5, 1.2)  # Shortcut middle (arc)
+        } else if (node_id == 7) {
+            layout_coords[i, ] <- c(3, 1)  # Shortcut end (converges with goal from 4)
+        } else {
+            # Goal nodes 8, 9, 10, ... arranged from node 4
+            goal_idx <- node_id - 7  # 8->1, 9->2, 10->3, etc.
+            if (goal_idx == 1) {
+                # Node 8: to the right of 4
+                layout_coords[i, ] <- c(4, 0)
+            } else if (goal_idx == 2) {
+                # Node 9: below 4
+                layout_coords[i, ] <- c(3, -0.5)
+            } else {
+                # Additional goals: continue pattern
+                layout_coords[i, ] <- c(3 + (goal_idx - 1) * 0.5, 0 - (goal_idx - 1) * 0.3)
+            }
+        }
+    }
+    
+    # Add edge attributes to graph
+    # Width: 0 -> 0.3 (very thin), 0.5 -> 1.0 (somewhat thin), 1.0 -> 3.0 (thick)
+    E(g)$width <- 0.3 + probs * 2.7
+    # Alpha: 0 -> 0.2 (very transparent), 0.5 -> 0.5, 1.0 -> 1.0 (opaque)
+    E(g)$alpha <- 0.2 + probs * 0.8
+    E(g)$color <- ifelse(edge_types == "main_path", "#2166AC",
+                        ifelse(edge_types == "shortcut", "#4DAF4A",
+                              ifelse(edge_types == "goal", "#984EA3", "#666666")))
+    E(g)$prob <- probs
+    
+    # Create plot
+    planner_label <- stringr::str_replace_all(planner_name_str, "_", " ")
+    model_label <- stringr::str_to_title(model_name)
+    
+    # Calculate edge midpoints for labels
+    edge_midpoints <- data.frame(
+        x = numeric(nrow(edges_df)),
+        y = numeric(nrow(edges_df)),
+        label = sprintf("%.2f", edges_df$prob)
+    )
+    for (i in 1:nrow(edges_df)) {
+        from_idx <- edges_df$from[i]
+        to_idx <- edges_df$to[i]
+        from_coords <- layout_coords[from_idx, ]
+        to_coords <- layout_coords[to_idx, ]
+        edge_midpoints$x[i] <- (from_coords[1] + to_coords[1]) / 2
+        edge_midpoints$y[i] <- (from_coords[2] + to_coords[2]) / 2
+    }
+    
+    p <- ggraph(g, layout = layout_coords) +
+        geom_edge_arc(
+            aes(width = prob, alpha = alpha, color = color),
+            curvature = 0.3,
+            arrow = arrow(length = unit(3, "mm"), type = "closed"),
+            end_cap = circle(4, "mm"),
+            start_cap = circle(4, "mm")
+        ) +
+        geom_text(
+            data = edge_midpoints,
+            aes(x = x, y = y, label = label),
+            inherit.aes = FALSE,
+            color = "black",
+            size = 3,
+            fontface = "bold"
+        ) +
+        geom_node_point(size = 12, color = "white", fill = "#333333", shape = 21, stroke = 2) +
+        geom_node_text(aes(label = name), size = 4, fontface = "bold") +
+        scale_edge_width_continuous(range = c(0.3, 3.0), guide = "none") +
+        scale_edge_alpha_continuous(range = c(0.2, 1.0), guide = "none") +
+        scale_edge_color_identity() +
+        labs(
+            title = sprintf("%s - %s (Generation %d)", model_label, planner_label, gen),
+            subtitle = sprintf("Edge probabilities: min=%.2f, max=%.2f, mean=%.2f",
+                             min(probs), max(probs), mean(probs))
+        ) +
+        theme_void(base_size = 12) +
+        theme(
+            plot.title = element_text(face = "bold", hjust = 0.5, margin = margin(b = 5)),
+            plot.subtitle = element_text(hjust = 0.5, margin = margin(b = 10)),
+            plot.margin = margin(20, 20, 20, 20)
+        )
+    
+    # Save plot
+    dir.create(output_dir, showWarnings = FALSE, recursive = TRUE)
+    filename <- sprintf("%s/%s_%s_gen%d.png", output_dir, model_name, planner_name_str, gen)
+    ggsave(filename, p, width = 8, height = 6, dpi = 150, bg = "white")
+    cat(sprintf("  → %s\n", filename))
+    
+    invisible(NULL)
+    """
+    
+    return nothing
+end
+
+"""
+    create_simplified_graph_plots(results, main_path_mask, shortcut_mask, edges_vec, config;
+                                   gens_to_plot=3, output_dir="plots/graphs")
+
+Create ggraph visualizations for the simplified graph at specified generations.
+
+gens_to_plot can be:
+- An Int: number of graphs to generate (will evenly space from 0 to n_gen)
+- A Vector{Int}: specific generations to plot
+"""
+function create_simplified_graph_plots(results, main_path_mask::BitVector, shortcut_mask::BitVector,
+                                      edges_vec, config::SimplifiedGraphConfig;
+                                      gens_to_plot::Union{Int, Vector{Int}}=3, output_dir::String="plots/graphs")
+    if gens_to_plot isa Int
+        n_graphs = gens_to_plot
+        if n_graphs <= 1
+            gens_to_plot_vec = [0]
+        else
+            step = config.n_gen ÷ (n_graphs - 1)
+            gens_to_plot_vec = [i * step for i in 0:(n_graphs-1)]
+            # Ensure final generation is included
+            if gens_to_plot_vec[end] != config.n_gen
+                gens_to_plot_vec[end] = config.n_gen
+            end
+        end
+    else
+        gens_to_plot_vec = gens_to_plot
+    end
+    
+    println("Generating simplified graph visualizations...")
+    for planner in config.planners
+        for model_name in ["selection", "pedagogical"]
+            for gen in gens_to_plot_vec
+                plot_simplified_graph(results, main_path_mask, shortcut_mask, edges_vec,
+                                     model_name, planner, gen; output_dir=output_dir)
+            end
+        end
+    end
+    println("✓ Simplified graph visualizations complete!")
     return nothing
 end

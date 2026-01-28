@@ -10,6 +10,7 @@ This module provides:
 using Graphs
 
 export subgraph, create_detour_trap_graph, create_backbone_tasks, create_all_long_tasks
+export create_simplified_graph, create_simplified_tasks, enumerate_construals
 
 # ============================================================================
 # CORE GRAPH UTILITIES
@@ -333,4 +334,93 @@ function create_all_long_tasks(; min_edges::Int=5, include_reverse::Bool=true)
     end
     
     return tasks
+end
+
+"""
+    create_simplified_graph(; edge_cost=1.0, n_goal_nodes=3)
+
+Create a simplified graph with only the specified edges:
+- Main path: (1,2), (2,3), (3,4), (4,7), (4,8), (4,9)
+- Shortcut: (1,5), (5,6), (6,7)
+- Additional goal nodes: (4, 10), (4, 11), ... (4, 6+n_goal_nodes) if n_goal_nodes > 3
+
+Returns: (graph, edges_vec, costs, main_path_mask, shortcut_mask)
+- main_path_mask: edges that must be in all construals (1->2, 2->3, 3->4, 4->goals)
+- shortcut_mask: marks edges in the shortcut path (1->5, 5->6, 6->7)
+"""
+function create_simplified_graph(; edge_cost::Real=1.0, n_goal_nodes::Int=3)
+    # Base structure: nodes 1-6 for main path and shortcut
+    # Goal nodes start at 7, 8, 9, then continue at 10, 11, ...
+    # Total vertices: 6 + n_goal_nodes
+    n_vertex = 6 + n_goal_nodes
+    g = SimpleDiGraph(n_vertex)
+    costs = Dict{Edge{Int}, Float64}()
+    
+    # Main path edges: (1,2), (2,3), (3,4)
+    main_path_edges = [(1,2), (2,3), (3,4)]
+    
+    # Shortcut edges: (1,5), (5,6), (6,7)
+    shortcut_edges = [(1,5), (5,6), (6,7)]
+    
+    # Goal nodes connected to hub (node 4): (4,7), (4,8), (4,9), ...
+    goal_edges = [(4, 6 + i) for i in 1:n_goal_nodes]  # 4->7, 4->8, 4->9, ...
+    
+    # Combine all edges
+    base_edge_list = vcat(main_path_edges, shortcut_edges, goal_edges)
+    
+    for (a, b) in base_edge_list
+        add_edge!(g, a, b)
+        costs[Edge(a, b)] = edge_cost
+    end
+    
+    edges_vec = collect(edges(g))
+    
+    # Main path mask: all edges except shortcut edges
+    shortcut_mask = BitVector([(src(e) == 1 && dst(e) == 5) || 
+                               (src(e) == 5 && dst(e) == 6) || 
+                               (src(e) == 6 && dst(e) == 7) for e in edges_vec])
+    main_path_mask = .!shortcut_mask
+    
+    return g, edges_vec, costs, main_path_mask, shortcut_mask
+end
+
+"""
+    create_simplified_tasks(; n_goal_nodes=3)
+
+Create tasks for the simplified graph:
+- Start is always 1
+- Goals: 7, 8, 9, and if n_goal_nodes > 3, also 10, 11, ... (6+n_goal_nodes)
+"""
+function create_simplified_tasks(; n_goal_nodes::Int=3)
+    # Goal nodes start at 7 and continue: 7, 8, 9, 10, ...
+    goal_nodes = [6 + i for i in 1:n_goal_nodes]
+    
+    return [(1, goal) for goal in goal_nodes]
+end
+
+"""
+    enumerate_construals(main_path_mask::BitVector, shortcut_mask::BitVector, n_edges::Int)
+
+Generate all valid construals given main path and shortcut masks.
+Main path edges are always included; shortcut edges can be on/off.
+
+Returns: Vector of BitVectors, one for each possible combination of shortcut edges.
+"""
+function enumerate_construals(main_path_mask::BitVector, shortcut_mask::BitVector, n_edges::Int)
+    shortcut_indices = findall(shortcut_mask)
+    n_shortcut = length(shortcut_indices)
+    construals = BitVector[]
+    
+    # Generate all 2^n_shortcut combinations
+    for bits in 0:(2^n_shortcut - 1)
+        c = copy(main_path_mask)
+        for (i, idx) in enumerate(shortcut_indices)
+            if (bits & (1 << (i-1))) != 0
+                c[idx] = true
+            end
+        end
+        push!(construals, c)
+    end
+    
+    return construals
 end

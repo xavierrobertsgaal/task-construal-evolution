@@ -3,209 +3,268 @@ Configuration Module
 ====================
 
 Defines configuration structures for the cultural evolution simulation.
-Separates essential model parameters from nuisance/computational parameters.
+Uses type hierarchy to separate graph-specific parameters.
 """
 
 """
-    SimulationConfig
+    AbstractSimulationConfig
 
-Configuration structure for cultural evolution simulation.
+Abstract base type for simulation configurations.
+"""
+abstract type AbstractSimulationConfig end
 
-Essential Parameters (affect core model behavior):
-- n_gen: Number of generations
-- budget: Planning algorithm budget (affects benefit estimation quality)
-- selection_scale: Temperature for selection sigmoid
-- mutation_rate: Mutation probability
-- mutation_type: Mutation mechanism (:bitflip or :drift)
-- pedagogical_threshold: Threshold τ for keep/add decisions
-- pedagogical_learning_rate: Blending rate
+"""
+    DetourTrapConfig
 
-Nuisance/Computational Parameters (can often be marginalized or fixed):
-- n_seeds: Random seeds for statistical averaging (marginalize over this)
-- n_samples: Monte Carlo samples (fix to minimum needed for stability)
-- max_steps: Maximum journey steps (fix to high value if rarely hit)
-- stuck_penalty: Penalty for getting stuck (normalize relative to cost scale)
-- initial_edge_probs: Initial edge probabilities (marginalize if convergence robust)
+Configuration for the detour trap graph (full graph with entry/continuation edges).
 
-Graph Parameters (normalized - only ratios matter):
-- backbone_cost: Base cost unit (default 1.0, normalization)
+Graph-specific parameters:
 - entry_ratio: Entry cost relative to backbone (default 0.6)
 - continue_ratio: Continuation cost relative to backbone (default 2.0)
 - shortcut_ratio: Shortcut cost relative to backbone (default 1.6)
 """
-struct SimulationConfig
+struct DetourTrapConfig <: AbstractSimulationConfig
     # Essential parameters
     n_gen::Int
-    budget::Int
+    cost_per_node::Float64
     selection_scale::Float64
     mutation_rate::Float64
-    mutation_type::Symbol
     pedagogical_threshold::Float64
     pedagogical_learning_rate::Float64
+    selection_level::Symbol  # :edge or :construal
     
     # Nuisance/computational parameters
     n_seeds::Int
     n_samples::Int
     max_steps::Int
     stuck_penalty::Float64
-    initial_edge_probs::Float64
+    initial_state::Union{Float64, Symbol}  # Float64 for edge-level (probability), :uniform or :full for construal-level
     
-    # Graph parameters (normalized)
+    # Graph parameters
     backbone_cost::Float64
     entry_ratio::Float64
     continue_ratio::Float64
     shortcut_ratio::Float64
+    
+    # Planner selection
+    planners::Vector{Symbol}
 end
 
 """
-    SimulationConfig(; kwargs...)
+    SimplifiedGraphConfig
 
-Create a SimulationConfig with keyword arguments.
-Defaults match the original CONFIG values.
+Configuration for the simplified graph (main path + shortcut, no entry/continuation edges).
+
+No graph-specific ratio parameters needed.
 """
-function SimulationConfig(;
+struct SimplifiedGraphConfig <: AbstractSimulationConfig
+    # Essential parameters
+    n_gen::Int
+    cost_per_node::Float64
+    selection_scale::Float64
+    mutation_rate::Float64
+    pedagogical_threshold::Float64
+    pedagogical_learning_rate::Float64
+    selection_level::Symbol  # :edge or :construal
+    
+    # Nuisance/computational parameters
+    n_seeds::Int
+    n_samples::Int
+    max_steps::Int
+    initial_state::Union{Float64, Symbol}  # Float64 for edge-level (probability), :uniform or :full for construal-level
+    
+    # Graph parameters
+    backbone_cost::Float64
+    # Note: No stuck_penalty needed - main path is always included, so all goals are reachable
+    
+    # Planner selection
+    planners::Vector{Symbol}
+end
+
+"""
+    DetourTrapConfig(; kwargs...)
+
+Create a DetourTrapConfig with keyword arguments and defaults.
+"""
+function DetourTrapConfig(;
     # Essential parameters
     n_gen = 20,
-    budget = 10,
+    cost_per_node = 0.1,
     selection_scale = 0.2,
     mutation_rate = 0.05,
-    mutation_type = :bitflip,
     pedagogical_threshold = 5.0,
     pedagogical_learning_rate = 0.5,
+    selection_level = :edge,
     
     # Nuisance/computational parameters
     n_seeds = 20,
     n_samples = 100,
     max_steps = 100,
-    initial_edge_probs = 0.5,
+    initial_state = 0.5,  # Float64 for edge-level (probability), :uniform or :full for construal-level
     
-    # Graph parameters (normalized)
+    # Graph parameters
     backbone_cost = 1.0,
-    entry_ratio = 0.6,
-    continue_ratio = 2.0,
-    shortcut_ratio = 1.6
-)
-    # Compute normalized stuck_penalty (50× typical cost)
-    typical_cost = 10 * backbone_cost  # ~10 backbone edges
-    stuck_penalty = 50.0 * typical_cost
-    
-    return SimulationConfig(
-        n_gen, budget,
-        selection_scale, mutation_rate, mutation_type,
-        pedagogical_threshold, pedagogical_learning_rate,
-        n_seeds, n_samples, max_steps, stuck_penalty, initial_edge_probs,
-        backbone_cost, entry_ratio, continue_ratio, shortcut_ratio
-    )
-end
-
-"""
-    create_simplified_config(; kwargs...) -> SimulationConfig
-
-Create a simplified configuration with only essential parameters.
-Nuisance parameters are fixed to recommended values.
-
-Essential parameters (can be overridden):
-- n_gen, budget
-- selection_scale, mutation_rate, mutation_type
-- pedagogical_threshold, pedagogical_learning_rate
-- entry_ratio, continue_ratio, shortcut_ratio
-
-Nuisance parameters (fixed to defaults):
-- backbone_cost = 1.0 (normalization)
-- n_seeds = 20 (for averaging)
-- n_samples = 100 (minimum stable value - adjust if needed)
-- max_steps = 100 (high value to avoid hitting limit)
-- stuck_penalty = 50.0 (normalized: 50× typical cost)
-- initial_edge_probs = 0.5
-"""
-function create_simplified_config(;
-    # Essential parameters
-    n_gen = 20,
-    budget = 10,
-    selection_scale = 0.2,
-    mutation_rate = 0.05,
-    mutation_type = :bitflip,
-    pedagogical_threshold = 5.0,
-    pedagogical_learning_rate = 0.5,
     entry_ratio = 0.6,
     continue_ratio = 2.0,
     shortcut_ratio = 1.6,
-    # Nuisance parameters (fixed)
-    backbone_cost = 1.0,
-    n_seeds = 20,
-    n_samples = 100,  # Based on sensitivity testing
-    max_steps = 100,  # Increased from 30 - rarely hit
-    initial_edge_probs = 0.5
+    stuck_penalty = nothing,
+    
+    # Planner selection
+    planners = [:bestfirst_fwd, :bestfirst_bwd]
 )
-    return SimulationConfig(;
-        n_gen, budget,
-        selection_scale, mutation_rate, mutation_type,
+    # Compute normalized stuck_penalty if not provided (50× typical cost)
+    if stuck_penalty === nothing
+        typical_cost = 10 * backbone_cost  # ~10 backbone edges
+        stuck_penalty = 50.0 * typical_cost
+    end
+    
+    return DetourTrapConfig(
+        n_gen, cost_per_node,
+        selection_scale, mutation_rate,
         pedagogical_threshold, pedagogical_learning_rate,
-        entry_ratio, continue_ratio, shortcut_ratio,
-        backbone_cost, n_seeds, n_samples, max_steps, initial_edge_probs
+        selection_level,
+        n_seeds, n_samples, max_steps, stuck_penalty, initial_state,
+        backbone_cost, entry_ratio, continue_ratio, shortcut_ratio,
+        planners
     )
 end
 
 """
-    print_parameter_summary(config::SimulationConfig)
+    SimplifiedGraphConfig(; kwargs...)
+
+Create a SimplifiedGraphConfig with keyword arguments and defaults.
+
+Note: No stuck_penalty parameter - the main path is always included in all construals,
+so all goals are reachable and agents never get stuck.
+"""
+function SimplifiedGraphConfig(;
+    # Essential parameters
+    n_gen = 20,
+    cost_per_node = 0.1,
+    selection_scale = 0.2,
+    mutation_rate = 0.05,
+    pedagogical_threshold = 5.0,
+    pedagogical_learning_rate = 0.5,
+    selection_level = :construal,  # Default to construal for simplified graph
+    
+    # Nuisance/computational parameters
+    n_seeds = 20,
+    n_samples = 100,
+    max_steps = 100,
+    initial_state = 0.5,  # Float64 for edge-level (probability), :uniform or :full for construal-level
+    
+    # Graph parameters
+    backbone_cost = 1.0,
+    
+    # Planner selection
+    planners = [:bestfirst_fwd]
+)
+    return SimplifiedGraphConfig(
+        n_gen, cost_per_node,
+        selection_scale, mutation_rate,
+        pedagogical_threshold, pedagogical_learning_rate,
+        selection_level,
+        n_seeds, n_samples, max_steps, initial_state,
+        backbone_cost,
+        planners
+    )
+end
+
+"""
+    print_parameter_summary(config::AbstractSimulationConfig)
 
 Print a summary of parameter classification (essential vs. nuisance).
 """
-function print_parameter_summary(config::SimulationConfig)
+function print_parameter_summary(config::AbstractSimulationConfig)
     println("\n" * "=" ^ 70)
     println("PARAMETER SUMMARY")
     println("=" ^ 70)
     
     println("\nEssential Parameters (affect core model behavior):")
-    println("  Evolution: n_gen=$(config.n_gen), budget=$(config.budget)")
-    println("  Selection: scale=$(config.selection_scale), mutation_rate=$(config.mutation_rate), type=$(config.mutation_type)")
+    println("  Evolution: n_gen=$(config.n_gen), cost_per_node=$(config.cost_per_node)")
+    println("  Selection: scale=$(config.selection_scale), mutation_rate=$(config.mutation_rate), level=$(config.selection_level)")
     println("  Pedagogical: threshold=$(config.pedagogical_threshold), learning_rate=$(config.pedagogical_learning_rate)")
-    println("  Graph ratios: entry=$(config.entry_ratio), continue=$(config.continue_ratio), shortcut=$(config.shortcut_ratio)")
+    
+    if config isa DetourTrapConfig
+        println("  Graph ratios: entry=$(config.entry_ratio), continue=$(config.continue_ratio), shortcut=$(config.shortcut_ratio)")
+    end
     
     println("\nNuisance/Computational Parameters (can be marginalized or fixed):")
     println("  Statistical: n_seeds=$(config.n_seeds) (marginalize over)")
     println("  Computational: n_samples=$(config.n_samples), max_steps=$(config.max_steps)")
-    println("  Scaling: stuck_penalty=$(round(config.stuck_penalty, digits=1)) (normalized)")
-    println("  Initialization: initial_edge_probs=$(config.initial_edge_probs)")
+    if config isa DetourTrapConfig
+        println("  Scaling: stuck_penalty=$(round(config.stuck_penalty, digits=1)) (normalized)")
+    else
+        println("  Scaling: stuck_penalty not needed (all paths reachable)")
+    end
+    println("  Initialization: initial_state=$(config.initial_state)")
     println("  Normalization: backbone_cost=$(config.backbone_cost) (fixed to 1.0)")
     
     println("\nSee PARAMETERS.md for detailed classification and recommendations.")
 end
 
 """
-    with_config(base::SimulationConfig; kwargs...) -> SimulationConfig
+    with_config(base::AbstractSimulationConfig; kwargs...) -> AbstractSimulationConfig
 
-Create a new SimulationConfig by copying base and overriding specified fields.
+Create a new config by copying base and overriding specified fields.
 """
-function with_config(base::SimulationConfig; kwargs...)
-    # Get all fields from base
-    fields = Dict(
-        :n_gen => base.n_gen,
-        :budget => base.budget,
-        :selection_scale => base.selection_scale,
-        :mutation_rate => base.mutation_rate,
-        :mutation_type => base.mutation_type,
-        :pedagogical_threshold => base.pedagogical_threshold,
-        :pedagogical_learning_rate => base.pedagogical_learning_rate,
-        :n_seeds => base.n_seeds,
-        :n_samples => base.n_samples,
-        :max_steps => base.max_steps,
-        :initial_edge_probs => base.initial_edge_probs,
-        :backbone_cost => base.backbone_cost,
-        :entry_ratio => base.entry_ratio,
-        :continue_ratio => base.continue_ratio,
-        :shortcut_ratio => base.shortcut_ratio,
-    )
-    
-    # Override with kwargs
-    for (key, val) in kwargs
-        fields[key] = val
+function with_config(base::AbstractSimulationConfig; kwargs...)
+    # Determine which type to create based on base type
+    if base isa DetourTrapConfig
+        fields = Dict(
+            :n_gen => base.n_gen,
+            :cost_per_node => base.cost_per_node,
+            :selection_scale => base.selection_scale,
+            :mutation_rate => base.mutation_rate,
+            :pedagogical_threshold => base.pedagogical_threshold,
+            :pedagogical_learning_rate => base.pedagogical_learning_rate,
+            :selection_level => base.selection_level,
+            :n_seeds => base.n_seeds,
+            :n_samples => base.n_samples,
+            :max_steps => base.max_steps,
+            :stuck_penalty => base.stuck_penalty,
+            :initial_state => base.initial_state,
+            :backbone_cost => base.backbone_cost,
+            :entry_ratio => base.entry_ratio,
+            :continue_ratio => base.continue_ratio,
+            :shortcut_ratio => base.shortcut_ratio,
+            :planners => base.planners,
+        )
+        
+        # Override with kwargs
+        for (key, val) in kwargs
+            fields[key] = val
+        end
+        
+        return DetourTrapConfig(; fields...)
+    else  # SimplifiedGraphConfig
+        fields = Dict(
+            :n_gen => base.n_gen,
+            :cost_per_node => base.cost_per_node,
+            :selection_scale => base.selection_scale,
+            :mutation_rate => base.mutation_rate,
+            :pedagogical_threshold => base.pedagogical_threshold,
+            :pedagogical_learning_rate => base.pedagogical_learning_rate,
+            :selection_level => base.selection_level,
+            :n_seeds => base.n_seeds,
+            :n_samples => base.n_samples,
+            :max_steps => base.max_steps,
+            :initial_state => base.initial_state,
+            :backbone_cost => base.backbone_cost,
+            :planners => base.planners,
+        )
+        
+        # Override with kwargs
+        for (key, val) in kwargs
+            fields[key] = val
+        end
+        
+        return SimplifiedGraphConfig(; fields...)
     end
-    
-    return SimulationConfig(; fields...)
 end
 
-# Default configuration instance
-const DEFAULT_CONFIG = create_simplified_config()
+# Default configuration instance (backward compatible)
+const DEFAULT_CONFIG = DetourTrapConfig()
 
-export SimulationConfig, create_simplified_config, print_parameter_summary, with_config, DEFAULT_CONFIG
+export AbstractSimulationConfig, DetourTrapConfig, SimplifiedGraphConfig
+export print_parameter_summary, with_config, DEFAULT_CONFIG

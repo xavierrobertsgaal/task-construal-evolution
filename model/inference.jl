@@ -17,8 +17,8 @@ using Statistics
 using Random
 using Base.Threads
 
-export InferenceMethod, MeanFieldApprox
-export estimate_edge_benefits, avg_journey_cost
+export InferenceMethod, MeanFieldApprox, EnumerativeInference
+export estimate_edge_benefits, estimate_construal_fitness, avg_journey_cost
 
 # ============================================================================
 # ABSTRACT TYPE
@@ -36,18 +36,18 @@ abstract type InferenceMethod end
 
 """
     avg_journey_cost(construal_bits, full_graph, full_edges, edge_costs,
-                     tasks, task_probs, planner, budget) -> Float64
+                     tasks, task_probs, planner, cost_per_node) -> Float64
 
 Compute average journey cost for a construal over all tasks.
 """
 function avg_journey_cost(construal_bits, full_graph, full_edges, edge_costs,
-                          tasks, task_probs, planner::Symbol, budget::Int)
+                          tasks, task_probs, planner::Symbol, cost_per_node::Float64)
     cg = subgraph(construal_bits, nv(full_graph), full_edges)
     total = 0.0
     for (task, prob) in zip(tasks, task_probs)
         prob == 0 && continue
         start, goal = task
-        cost = execute_journey(cg, full_graph, start, goal, edge_costs, planner, budget)
+        cost = execute_journey(cg, full_graph, start, goal, edge_costs, planner, cost_per_node)
         total += cost * prob
     end
     return total
@@ -79,7 +79,7 @@ MeanFieldApprox(; n_samples::Int=20) = MeanFieldApprox(n_samples)
 """
     estimate_edge_benefits(inference::MeanFieldInference, edge_probs,
                            full_graph, full_edges, edge_costs,
-                           tasks, task_probs, planner, budget)
+                           tasks, task_probs, planner, cost_per_node)
                            -> (benefits::Matrix{Float64}, base_costs::Vector{Float64})
 
 Estimate edge benefits using mean-field coordinate descent.
@@ -94,7 +94,7 @@ Positive = edge is helpful (reduces cost)
 """
 function estimate_edge_benefits(inference::MeanFieldApprox, edge_probs::Vector{Float64},
                                  full_graph, full_edges, edge_costs,
-                                 tasks, task_probs, planner::Symbol, budget::Int)
+                                 tasks, task_probs, planner::Symbol, cost_per_node::Float64)
     K = inference.n_samples
     n_edge = length(edge_probs)
     
@@ -107,7 +107,7 @@ function estimate_edge_benefits(inference::MeanFieldApprox, edge_probs::Vector{F
     base_costs = Vector{Float64}(undef, K)
     @threads for k in 1:K
         base_costs[k] = avg_journey_cost(bases[k], full_graph, full_edges, edge_costs,
-                                          tasks, task_probs, planner, budget)
+                                          tasks, task_probs, planner, cost_per_node)
     end
     
     # Compute benefits for each edge (parallelized)
@@ -123,7 +123,7 @@ function estimate_edge_benefits(inference::MeanFieldApprox, edge_probs::Vector{F
         flipped = copy(bases[k])
         flipped[e] = !flipped[e]
         flipped_cost = avg_journey_cost(flipped, full_graph, full_edges, edge_costs,
-                                         tasks, task_probs, planner, budget)
+                                         tasks, task_probs, planner, cost_per_node)
         
         # Benefit = cost(without e) - cost(with e)
         # Thread safety: Each thread writes to unique index benefits[e, k]
@@ -168,4 +168,65 @@ function count_threshold_exceedances(benefits::Matrix{Float64}, threshold::Float
     end
     
     return count_keep, count_add
+end
+
+# ============================================================================
+# ENUMERATIVE INFERENCE
+# ============================================================================
+
+"""
+Enumerative inference that computes fitness for all possible construals.
+
+For simplified graphs with few variable edges (e.g., 3 shortcut edges = 8 construals),
+we can enumerate all construals and compute exact fitness values.
+
+Parameters:
+- Uses single-shot planning (execute_journey_single_plan) to match analytical model
+"""
+struct EnumerativeInference <: InferenceMethod
+end
+
+"""
+    estimate_construal_fitness(inference::EnumerativeInference, main_path_mask, shortcut_mask,
+                                full_graph, full_edges, edge_costs,
+                                tasks, task_probs, planner, cost_per_node)
+                                -> (construals::Vector{BitVector}, costs::Vector{Float64})
+
+Enumerate all valid construals and compute average journey cost for each.
+
+Returns:
+- construals: All valid construals (main path + combinations of shortcut edges)
+- costs: Average journey cost for each construal (used for softmax selection with β=1)
+"""
+function estimate_construal_fitness(inference::EnumerativeInference,
+                                    main_path_mask::BitVector, shortcut_mask::BitVector,
+                                    full_graph, full_edges, edge_costs,
+                                    tasks, task_probs, planner::Symbol, cost_per_node::Float64;
+                                    scale::Float64=1.0)  # Not used, kept for compatibility
+    n_edges = length(full_edges)
+    
+    # Enumerate all construals
+    construals = enumerate_construals(main_path_mask, shortcut_mask, n_edges)
+    
+    # Compute costs for each construal
+    costs = Vector{Float64}(undef, length(construals))
+    
+    @threads for i in eachindex(construals)
+        construal = construals[i]
+        construal_graph = subgraph(construal, nv(full_graph), full_edges)
+        
+        # Compute average journey cost using single-shot planning
+        total_cost = 0.0
+        for (task, prob) in zip(tasks, task_probs)
+            prob == 0 && continue
+            start, goal = task
+            cost = execute_journey_single_plan(construal_graph, start, goal, edge_costs, cost_per_node)
+            total_cost += cost * prob
+        end
+        
+        # Store cost directly (will use softmax with β=1 in selection)
+        costs[i] = total_cost
+    end
+    
+    return construals, costs
 end

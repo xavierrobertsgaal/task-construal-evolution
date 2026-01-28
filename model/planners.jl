@@ -14,6 +14,7 @@ All planners return: (path::Vector{Int}, cost::Float64, found::Bool)
 """
 
 using Graphs
+using Random
 
 export plan_random, plan_greedy_forward, plan_greedy_backward
 export plan_bestfirst_forward, plan_bestfirst_backward
@@ -122,28 +123,31 @@ function plan_greedy_backward(construal_graph, start, goal, edge_costs, budget)
 end
 
 """
-    plan_bestfirst_forward(construal_graph, start, goal, edge_costs, budget) -> (path, cost, found)
+    plan_bestfirst_forward(construal_graph, start, goal, edge_costs, cost_per_node) -> (path, cost, found, expansions)
 
-Best-first (Dijkstra-style) forward planning with bounded node expansions.
-Maintains a priority queue ordered by cumulative cost.
+Dijkstra's algorithm with cost per node expanded.
+Stops when cumulative expansion cost exceeds remaining budget.
+Maintains a priority queue ordered by cumulative path cost.
 """
-function plan_bestfirst_forward(construal_graph, start, goal, edge_costs, budget)
+function plan_bestfirst_forward(construal_graph, start, goal, edge_costs, cost_per_node::Float64)
     queue = [(0.0, start, [start])]
     dist = Dict(start => 0.0)
     visited = Set{Int}()
     expansions = 0
+    expansion_cost = 0.0
     
-    while !isempty(queue) && expansions < budget
+    while !isempty(queue)
         sort!(queue, by=x->x[1])
         current_cost, current, path = popfirst!(queue)
         
         current in visited && continue
         push!(visited, current)
         expansions += 1
+        expansion_cost += cost_per_node
         
-        current == goal && return (path, current_cost, true)
+        current == goal && return (path, current_cost, true, expansions)
         
-        for neighbor in outneighbors(construal_graph, current)
+        for neighbor in shuffle(outneighbors(construal_graph, current))
             neighbor in visited && continue
             edge_cost = edge_costs[Edge(current, neighbor)]
             new_cost = current_cost + edge_cost
@@ -153,30 +157,32 @@ function plan_bestfirst_forward(construal_graph, start, goal, edge_costs, budget
             end
         end
     end
-    return (Int[], Inf, false)
+    return (Int[], Inf, false, expansions)
 end
 
 """
-    plan_bestfirst_backward(construal_graph, start, goal, edge_costs, budget) -> (path, cost, found)
+    plan_bestfirst_backward(construal_graph, start, goal, edge_costs, cost_per_node) -> (path, cost, found, expansions)
 
-Best-first backward planning: Dijkstra from goal to start using incoming edges,
-then reverse the path.
+Dijkstra's algorithm backward: from goal to start using incoming edges,
+then reverse the path. Uses cost per node expanded.
 """
-function plan_bestfirst_backward(construal_graph, start, goal, edge_costs, budget)
+function plan_bestfirst_backward(construal_graph, start, goal, edge_costs, cost_per_node::Float64)
     queue = [(0.0, goal, [goal])]
     dist = Dict(goal => 0.0)
     visited = Set{Int}()
     expansions = 0
+    expansion_cost = 0.0
     
-    while !isempty(queue) && expansions < budget
+    while !isempty(queue)
         sort!(queue, by=x->x[1])
         current_cost, current, path = popfirst!(queue)
         
         current in visited && continue
         push!(visited, current)
         expansions += 1
+        expansion_cost += cost_per_node
         
-        current == start && return (reverse(path), current_cost, true)
+        current == start && return (reverse(path), current_cost, true, expansions)
         
         for neighbor in inneighbors(construal_graph, current)
             neighbor in visited && continue
@@ -188,7 +194,7 @@ function plan_bestfirst_backward(construal_graph, start, goal, edge_costs, budge
             end
         end
     end
-    return (Int[], Inf, false)
+    return (Int[], Inf, false, expansions)
 end
 
 # ============================================================================
@@ -196,24 +202,14 @@ end
 # ============================================================================
 
 """
-    plan(planner::Symbol, construal_graph, start, goal, edge_costs, budget) -> (path, cost, found)
+    plan(planner::Symbol, construal_graph, start, goal, edge_costs, cost_per_node) -> (path, cost, found, expansions)
 
 Dispatch to the appropriate planning algorithm based on the planner symbol.
+For simplified model, always uses Dijkstra's (bestfirst_fwd).
 """
-function plan(planner::Symbol, construal_graph, start, goal, edge_costs, budget)
-    if planner == :random
-        plan_random(construal_graph, start, goal, edge_costs, budget)
-    elseif planner == :greedy_fwd
-        plan_greedy_forward(construal_graph, start, goal, edge_costs, budget)
-    elseif planner == :greedy_bwd
-        plan_greedy_backward(construal_graph, start, goal, edge_costs, budget)
-    elseif planner == :bestfirst_fwd
-        plan_bestfirst_forward(construal_graph, start, goal, edge_costs, budget)
-    elseif planner == :bestfirst_bwd
-        plan_bestfirst_backward(construal_graph, start, goal, edge_costs, budget)
-    else
-        error("Unknown planner: $planner. Available: $ALL_PLANNERS")
-    end
+function plan(planner::Symbol, construal_graph, start, goal, edge_costs, cost_per_node::Float64)
+    # Simplified model: always use Dijkstra's
+    return plan_bestfirst_forward(construal_graph, start, goal, edge_costs, cost_per_node)
 end
 
 # ============================================================================
@@ -221,20 +217,21 @@ end
 # ============================================================================
 
 """
-    execute_journey(construal_graph, full_graph, start, goal, edge_costs, planner, budget; 
+    execute_journey(construal_graph, full_graph, start, goal, edge_costs, planner, cost_per_node; 
                     max_steps=30, stuck_penalty=500.0) -> total_cost
 
 Execute a journey from start to goal:
-- Plan on the construal graph using the specified planner
+- Plan on the construal graph using Dijkstra's algorithm
 - Take opportunistic 1-step shortcuts on the full graph when available
 - Return total cost incurred (including penalties for getting stuck)
 
 Parameters:
+- cost_per_node: Cost per node expanded during planning
 - max_steps: Maximum steps before giving up (default 30, can be marginalized if rarely hit)
 - stuck_penalty: Penalty for getting stuck (default 500.0, should be >> typical journey costs)
 """
 function execute_journey(construal_graph, full_graph, start, goal, edge_costs, 
-                          planner::Symbol, budget::Int;
+                          planner::Symbol, cost_per_node::Float64;
                           max_steps::Int=30, stuck_penalty::Float64=500.0)
     pos = start
     total_cost = 0.0
@@ -247,8 +244,11 @@ function execute_journey(construal_graph, full_graph, start, goal, edge_costs,
             return total_cost + edge_costs[Edge(pos, goal)]
         end
         
-        # Plan on construal
-        path, _, found = plan(planner, construal_graph, pos, goal, edge_costs, budget)
+        # Plan on construal using Dijkstra's
+        path, path_cost, found, expansions = plan(planner, construal_graph, pos, goal, edge_costs, cost_per_node)
+        
+        # Add planning cost (cost per node expanded)
+        total_cost += expansions * cost_per_node
         
         if !found || length(path) < 2
             return total_cost + stuck_penalty
@@ -263,13 +263,33 @@ function execute_journey(construal_graph, full_graph, start, goal, edge_costs,
     return total_cost + stuck_penalty
 end
 
+"""
+    execute_journey_single_plan(construal_graph, start, goal, edge_costs, cost_per_node) -> total_cost
+
+Simple single-shot journey execution:
+- Plan ONCE from start to goal using Dijkstra
+- Return path_cost (edges) + expansion_cost (planning)
+
+This matches the analytical model where we do one Dijkstra search.
+"""
+function execute_journey_single_plan(construal_graph, start, goal, edge_costs, cost_per_node::Float64)
+    path, path_cost, found, expansions = plan_bestfirst_forward(construal_graph, start, goal, edge_costs, cost_per_node)
+    
+    if !found
+        return 500.0  # stuck penalty
+    end
+    
+    # Total cost = edge traversal cost + expansion cost
+    return path_cost + expansions * cost_per_node
+end
+
 # ============================================================================
 # FITNESS COMPUTATION
 # ============================================================================
 
 """
     compute_fitness(construal_bits, full_graph, full_edges, edge_costs,
-                    tasks, task_probs, planner, budget, scale;
+                    tasks, task_probs, planner, cost_per_node, scale;
                     subgraph_fn=subgraph) -> fitness
 
 Compute fitness of a construal: exp(-total_journey_cost / scale) averaged over tasks.
@@ -281,13 +301,13 @@ Arguments:
 - edge_costs: Dict mapping Edge -> cost
 - tasks: Vector of (start, goal) tuples
 - task_probs: Probability weight for each task
-- planner: Planning algorithm to use
-- budget: Computational budget for planner
+- planner: Planning algorithm to use (always Dijkstra's in simplified model)
+- cost_per_node: Cost per node expanded during planning
 - scale: Temperature parameter for fitness function
 - subgraph_fn: Function to extract subgraph from construal bits
 """
 function compute_fitness(construal_bits, full_graph, full_edges, edge_costs,
-                          tasks, task_probs, planner::Symbol, budget::Int, scale::Float64;
+                          tasks, task_probs, planner::Symbol, cost_per_node::Float64, scale::Float64;
                           subgraph_fn=subgraph)
     n = nv(full_graph)
     construal_graph = subgraph_fn(construal_bits, n, full_edges)
@@ -296,7 +316,7 @@ function compute_fitness(construal_bits, full_graph, full_edges, edge_costs,
     for i in 1:length(tasks)
         start, goal = tasks[i]
         prob = task_probs[i]
-        cost = execute_journey(construal_graph, full_graph, start, goal, edge_costs, planner, budget)
+        cost = execute_journey(construal_graph, full_graph, start, goal, edge_costs, planner, cost_per_node)
         total += exp(-cost / scale) * prob
     end
     return total
