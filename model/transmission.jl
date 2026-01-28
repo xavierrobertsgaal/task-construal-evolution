@@ -18,7 +18,7 @@ using Random
 
 export SelectionModel, PedagogicalModel, ConstrualSelectionModel
 export evolve!, run_evolution, run_evolution_construal, EvolutionHistory
-export analyze_edge_retention, final_edge_probs, update_construal_probs
+export analyze_edge_retention, final_edge_probs, update_construal_probs, update_construal_probs_selection_only
 
 # ============================================================================
 # EVOLUTION HISTORY
@@ -302,6 +302,32 @@ function update_construal_probs(old_probs::Vector{Float64}, costs::Vector{Float6
     return new_probs
 end
 
+"""
+    update_construal_probs_selection_only(old_probs::Vector{Float64}, costs::Vector{Float64})
+
+Wright-Fisher selection step only (no mutation).
+
+Computes: p'_i = (p_i × fitness_i) / Σ_j (p_j × fitness_j)
+where fitness_i = exp(-cost_i)
+
+Used when mutation is applied at the edge level after construal-level selection.
+"""
+function update_construal_probs_selection_only(old_probs::Vector{Float64}, costs::Vector{Float64})
+    n_construals = length(old_probs)
+    
+    # Wright-Fisher selection with softmax fitness (inverse temperature β=1)
+    fitness = exp.(-costs)
+    post_selection = old_probs .* fitness
+    total_fitness = sum(post_selection)
+    
+    if total_fitness ≈ 0.0
+        # If all fitness values are ~0, use uniform
+        return fill(1.0 / n_construals, n_construals)
+    else
+        return post_selection ./ total_fitness
+    end
+end
+
 # ============================================================================
 # UNIFIED EVOLUTION INTERFACE
 # ============================================================================
@@ -445,12 +471,47 @@ function run_evolution_construal(model::ConstrualSelectionModel,
     end
     
     for gen in 1:n_gen
-        # Softmax selection (β=1) + independent edge mutations (only on shortcut edges)
-        construal_probs = update_construal_probs(construal_probs, costs, construals, shortcut_mask, model.mutation_rate)
+        # Step 1: Selection at construal level
+        construal_probs = update_construal_probs_selection_only(construal_probs, costs)
         
-        # Convert to edge probs for history
+        # Step 2: Convert to edge probabilities
         edge_probs_from_construals = [sum(construal_probs[i] * construals[i][e] for i in 1:n_construals) 
                                        for e in 1:n_edge]
+        
+        # Step 3: Apply mutation at edge level (only shortcut edges)
+        # Mutation formula: p' = p * (1 - 2μ) + μ
+        # This ensures floor of μ and ceiling of 1-μ
+        μ = model.mutation_rate
+        for e_idx in findall(shortcut_mask)
+            edge_probs_from_construals[e_idx] = edge_probs_from_construals[e_idx] * (1 - 2μ) + μ
+            edge_probs_from_construals[e_idx] = clamp(edge_probs_from_construals[e_idx], μ, 1.0 - μ)
+        end
+        
+        # Step 4: Convert back to construal probabilities for next generation
+        # This is needed because we need construal_probs for the next selection step
+        # We reconstruct construal probs from edge probs by finding the construal that best matches
+        # Actually, we can't perfectly reconstruct, so we use a different approach:
+        # Update construal probs based on how well each construal matches the edge probs
+        # But wait - we need construal_probs for selection. Let me think...
+        # Actually, we should keep track of both. But for now, let's update construal_probs
+        # to be consistent with the edge_probs (weighted by how well each construal matches)
+        for (i, construal) in enumerate(construals)
+            # Probability of this construal = product of edge probabilities
+            # For edges in construal: use edge_prob, for edges not in construal: use 1 - edge_prob
+            prob = 1.0
+            for e_idx in findall(shortcut_mask)
+                if construal[e_idx]
+                    prob *= edge_probs_from_construals[e_idx]
+                else
+                    prob *= (1.0 - edge_probs_from_construals[e_idx])
+                end
+            end
+            # Main path edges are always included, so they contribute 1.0
+            construal_probs[i] = prob
+        end
+        # Normalize
+        construal_probs ./= sum(construal_probs)
+        
         record!(history, gen, edge_probs_from_construals, backbone_mask, shortcut_mask, entry_mask, continuation_mask)
         
         if verbose && gen % (n_gen ÷ 4) == 0

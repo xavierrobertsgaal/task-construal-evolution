@@ -56,32 +56,58 @@ function create_plots(data; config::AbstractSimulationConfig)
     }
     
     # Selection evolution by planner
-    p1 <- df |> filter(model == "selection") |>
-        ggplot(aes(x=generation, y=mean, color=edge_type, fill=edge_type)) +
-        geom_ribbon(aes(ymin=pmax(0, mean-se), ymax=pmin(1, mean+se)), alpha=0.2, color=NA) +
-        geom_line(linewidth=0.8) +
-        facet_wrap(~planner, ncol=3) +
-        scale_color_manual(values=color_vals) +
-        scale_fill_manual(values=color_vals) +
-        scale_y_continuous(limits=c(0, 1), labels=scales::percent) +
-        labs(x="Generation", y="Edge Retention", title="Selection Model",
-             color="Edge Type", fill="Edge Type") +
-        theme_bw(base_size=11) + theme(legend.position="bottom")
-    ggsave("plots/selection_evolution.png", p1, width=10, height=6, dpi=150)
+    df_selection <- df |> filter(model == "selection")
+    if (nrow(df_selection) > 0) {
+        n_planners <- length(unique(df_selection$planner))
+        ncol_val <- min(3, n_planners)
+        
+        p1 <- df_selection |>
+            ggplot(aes(x=generation, y=mean, color=edge_type, fill=edge_type)) +
+            geom_ribbon(aes(ymin=pmax(0, mean-se), ymax=pmin(1, mean+se)), alpha=0.2, color=NA) +
+            geom_line(linewidth=0.8) +
+            facet_wrap(~planner, ncol=ncol_val) +
+            scale_color_manual(values=color_vals) +
+            scale_fill_manual(values=color_vals) +
+            scale_y_continuous(limits=c(0, 1), labels=scales::percent) +
+            labs(x="Generation", y="Edge Retention", title="Selection Model",
+                 color="Edge Type", fill="Edge Type") +
+            theme_bw(base_size=11) + 
+            theme(
+                legend.position="bottom",
+                plot.title = element_text(face = "bold", hjust = 0, family = "serif"),
+                text = element_text(family = "sans")
+            )
+        ggsave("plots/selection_evolution.png", p1, width=max(8, ncol_val * 3.5), height=6, dpi=150)
+    }
     
-    # Model comparison (forward planners only)
-    p2 <- df |> 
-        filter(algorithm %in% c("greedy", "bestfirst"), direction == "forward") |>
-        mutate(model_label = ifelse(model == "selection", "Selection", "Pedagogical")) |>
-        ggplot(aes(x=generation, y=mean, color=edge_type, linetype=model_label)) +
-        geom_line(linewidth=0.8) +
-        facet_wrap(~algorithm, ncol=2) +
-        scale_color_manual(values=color_vals) +
-        scale_y_continuous(limits=c(0, 1), labels=scales::percent) +
-        labs(x="Generation", y="Edge Retention", title="Selection vs Pedagogical",
-             color="Edge Type", linetype="Model") +
-        theme_bw(base_size=11) + theme(legend.position="bottom")
-    ggsave("plots/model_comparison.png", p2, width=8, height=4, dpi=150)
+    # Model comparison (forward planners only, if both models exist)
+    df_comparison <- df |> 
+        filter(algorithm %in% c("greedy", "bestfirst"), direction == "forward")
+    
+    if (nrow(df_comparison) > 0 && length(unique(df_comparison$model)) > 1) {
+        n_algorithms <- length(unique(df_comparison$algorithm))
+        ncol_val <- min(2, n_algorithms)
+        
+        p2 <- df_comparison |>
+            mutate(model_label = ifelse(model == "selection", "Selection", "Pedagogical")) |>
+            ggplot(aes(x=generation, y=mean, color=edge_type, linetype=model_label)) +
+            geom_line(linewidth=0.8) +
+            facet_wrap(~algorithm, ncol=ncol_val) +
+            scale_color_manual(values=color_vals) +
+            scale_y_continuous(limits=c(0, 1), labels=scales::percent) +
+            labs(x="Generation", y="Edge Retention", title="Selection vs Pedagogical",
+                 color="Edge Type", linetype="Model") +
+            theme_bw(base_size=11) + 
+            theme(
+                legend.position="bottom",
+                plot.title = element_text(face = "bold", hjust = 0, family = "serif"),
+                text = element_text(family = "sans")
+            )
+        ggsave("plots/model_comparison.png", p2, width=max(6, ncol_val * 4), height=4, dpi=150)
+    } else if (nrow(df_comparison) > 0) {
+        # Only one model available, skip comparison plot
+        cat("Skipping model comparison (only one model available)\n")
+    }
     
     cat("Line plots saved to plots/\n")
     invisible(NULL)
@@ -289,7 +315,7 @@ function create_graph_plots(n_gen::Int; gens_to_plot::Union{Int, Vector{Int}}=3,
       filename <- sprintf("%s/%s_%s_gen%d.png", output_dir, model_name, planner_name, gen)
       png(filename, width = 2000, height = 2000, res = 200, bg = "white")
       
-      par(mar = c(2, 2, 4, 2))
+      par(mar = c(2, 2, 4, 2), family = "sans")
       plot(g, 
            layout = layout_cache,
            edge.width = E(g)$width,
@@ -303,14 +329,16 @@ function create_graph_plots(n_gen::Int; gens_to_plot::Union{Int, Vector{Int}}=3,
            vertex.label.color = "black",
            vertex.label.cex = 0.7,
            vertex.label.font = 2,
-           main = sprintf("%s - %s (Gen %d)", 
+           main = "",
+           sub = "")
+      title(main = sprintf("%s - %s (Gen %d)", 
                           stringr::str_to_title(model_name), 
                           stringr::str_replace_all(planner_name, "_", " "), 
                           gen),
-           sub = sprintf("Edge probs: min=%.2f, max=%.2f, mean=%.2f",
-                        min(edge_probs$prob), max(edge_probs$prob), 
-                        mean(edge_probs$prob)),
-           cex.main = 1.3, cex.sub = 0.9)
+            sub = sprintf("Edge probs: min=%.2f, max=%.2f, mean=%.2f",
+                         min(edge_probs$prob), max(edge_probs$prob), 
+                         mean(edge_probs$prob)),
+            adj = 0, family = "serif", font.main = 2, cex.main = 1.3, cex.sub = 0.9)
       
       dev.off()
       cat(sprintf("  → %s\n", filename))
@@ -487,8 +515,9 @@ function create_edge_trajectory_plot()
         strip.text = element_text(size = 8),
         axis.text.x = element_text(size = 7),
         axis.text.y = element_text(size = 7),
-        plot.title = element_text(size = 12, face = "bold"),
-        plot.subtitle = element_text(size = 9)
+        plot.title = element_text(size = 12, face = "bold", hjust = 0, family = "serif"),
+        plot.subtitle = element_text(size = 9, hjust = 0, family = "sans"),
+        text = element_text(family = "sans")
       )
     
     ggsave("plots/edge_trajectories.png", p, width = 16, height = 8, dpi = 150)
@@ -521,7 +550,7 @@ Parameters:
 """
 function plot_simplified_graph(results, main_path_mask::BitVector, shortcut_mask::BitVector,
                                edges_vec, model_name::String, planner_name::Symbol, gen::Int;
-                               output_dir::String="plots/graphs")
+                               output_dir::String="plots/graphs", cost_per_node::Float64=0.1)
     # Get edge probabilities for this model/planner/generation
     histories = model_name == "selection" ? results.selection : results.pedagogical
     if !haskey(histories, planner_name) || isempty(histories[planner_name])
@@ -567,7 +596,7 @@ function plot_simplified_graph(results, main_path_mask::BitVector, shortcut_mask
     # Convert Symbol to String for R
     planner_name_str = string(planner_name)
     
-    @rput from_nodes to_nodes edge_types probs edge_indices all_nodes n_nodes model_name planner_name_str gen output_dir
+    @rput from_nodes to_nodes edge_types probs edge_indices all_nodes n_nodes model_name planner_name_str gen output_dir cost_per_node
     
     R"""
     library(igraph)
@@ -642,7 +671,10 @@ function plot_simplified_graph(results, main_path_mask::BitVector, shortcut_mask
     E(g)$prob <- probs
     
     # Create plot
+    # Rename bestfirst to Dijkstra, keep direction
     planner_label <- stringr::str_replace_all(planner_name_str, "_", " ")
+    planner_label <- stringr::str_replace(planner_label, "bestfirst", "Dijkstra")
+    planner_label <- stringr::str_replace(planner_label, "greedy", "Greedy")
     model_label <- stringr::str_to_title(model_name)
     
     # Calculate edge midpoints for labels
@@ -682,14 +714,15 @@ function plot_simplified_graph(results, main_path_mask::BitVector, shortcut_mask
         scale_edge_alpha_continuous(range = c(0.2, 1.0), guide = "none") +
         scale_edge_color_identity() +
         labs(
-            title = sprintf("%s - %s (Generation %d)", model_label, planner_label, gen),
-            subtitle = sprintf("Edge probabilities: min=%.2f, max=%.2f, mean=%.2f",
-                             min(probs), max(probs), mean(probs))
+            title = sprintf("Generation %d", gen),
+            subtitle = sprintf("%s\n%s\nPlanning cost %.2f",
+                             model_label, planner_label, $cost_per_node)
         ) +
         theme_void(base_size = 12) +
         theme(
-            plot.title = element_text(face = "bold", hjust = 0.5, margin = margin(b = 5)),
-            plot.subtitle = element_text(hjust = 0.5, margin = margin(b = 10)),
+            plot.title = element_text(face = "bold", hjust = 0, margin = margin(b = 5), family = "serif"),
+            plot.subtitle = element_text(hjust = 0, margin = margin(b = 10), family = "sans"),
+            text = element_text(family = "sans"),
             plot.margin = margin(20, 20, 20, 20)
         )
     
@@ -739,7 +772,7 @@ function create_simplified_graph_plots(results, main_path_mask::BitVector, short
         for model_name in ["selection", "pedagogical"]
             for gen in gens_to_plot_vec
                 plot_simplified_graph(results, main_path_mask, shortcut_mask, edges_vec,
-                                     model_name, planner, gen; output_dir=output_dir)
+                                     model_name, planner, gen; output_dir=output_dir, cost_per_node=config.cost_per_node)
             end
         end
     end
