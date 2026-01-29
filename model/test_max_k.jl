@@ -27,7 +27,7 @@ for _ in 1:50
     probs = rand(10)
     probs ./= sum(probs)
 
-    ana = max_k_dist(vals, probs; k)
+    ana = max_k_dist(vals, probs, k)
     @assert sum(ana) ≈ 1
 
     emp = empirical_max_k_dist(vals, probs, k)
