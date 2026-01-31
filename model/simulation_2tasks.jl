@@ -7,7 +7,7 @@ using StatsBase
 
 const CONSTRUAL_NAMES_2 = ["full", "partial"]
 
-task_prob = [0.8, 0.2]
+task_prob = [0.9, 0.1]
 action_utility = [
     -2.0 -1.0
     -2.0 -2.0
@@ -26,15 +26,16 @@ traj = evolve(m, ones(n_construals) / n_construals)
 
 # Fixation (fixed-point freq of "full") as function of k, lambda, num_tasks; fixed σ
 σ_fixed = 0.01
+n_gen = 100
 lambda_vals = collect(0.0:0.05:1.0)
 k_vals = collect(1:10)
-num_tasks_vals = [1, 2, 3, 4]
+num_tasks_vals = [1, 2, 3, 4, 5, 6, 7, 8]
 freq_uniform = ones(n_construals) / n_construals
 fixation_rows = []
 for λ in lambda_vals
     for k in k_vals
         for n_t in num_tasks_vals
-            m_pt = ConstrualTaskModel(task_prob, n_t, action_utility, representation_cost, λ, Float64(k), :poisson, σ_fixed, mutation, 20)
+            m_pt = ConstrualTaskModel(task_prob, n_t, action_utility, representation_cost, λ, Float64(k), :poisson, σ_fixed, mutation, n_gen)
             traj_pt = evolve(m_pt, freq_uniform)
             freq_full = traj_pt[1, end]
             dominant = freq_full > 0.5 ? "full" : (freq_full < 0.5 ? "partial" : "neither")
@@ -43,14 +44,18 @@ for λ in lambda_vals
     end
 end
 df_fixation = DataFrame(fixation_rows)
-@rput df_fixation k_vals
+task_prob_str = "[" * join(round.(task_prob; digits=2), ", ") * "]"
+sigma_fixed = σ_fixed
+@rput df_fixation k_vals sigma_fixed n_gen task_prob_str
 R"""
 library(ggplot2)
 p <- ggplot(df_fixation, aes(x = k, y = lambda, fill = freq_full)) +
   geom_tile(width = 0.9, height = 0.02) +
   scale_fill_viridis_c(option = "plasma", limits = c(0, 1), name = "freq(full)\nat fixation") +
   facet_wrap(~ num_tasks, labeller = labeller(num_tasks = function(x) paste("num_tasks =", x))) +
-  labs(x = "k (expected number observed)", y = expression(lambda), title = "Fixation: freq(full) at equilibrium (Poisson, fixed σ)") +
+  labs(x = "k (expected number observed)", y = expression(lambda),
+    title = paste0("Freq(full) at gen ", n_gen),
+    subtitle = paste0("Fitness noise σ = ", sigma_fixed, ", Task probs = ", task_prob_str)) +
   scale_x_continuous(breaks = k_vals) +
   theme_bw()
 ggsave("plots/2tasks_fixation_k_lambda_num_tasks.png", plot = p, width = 8, height = 5, dpi = 150)
