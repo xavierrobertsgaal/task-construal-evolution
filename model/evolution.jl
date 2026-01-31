@@ -1,5 +1,8 @@
 include("max_k.jl")
+include("max_poisson.jl")
 using LinearAlgebra
+using Combinatorics
+using Distributions
 
 export ConstrualTaskModel, compute_fitness, selection_probabilities,
        uniform_mutation, evolution_step, evolve, phi, find_fixed_point
@@ -9,24 +12,57 @@ export ConstrualTaskModel, compute_fitness, selection_probabilities,
 # -----------------------------------------------------------------------------
 struct ConstrualTaskModel
     task_prob::Vector{Float64}
-    action_utility::Matrix{Float64}       # n_construals × n_tasks
-    representation_cost::Vector{Float64}   # length n_construals
-    c::Float64
-    k::Int                                 # number observed ("best of k")
-    mutation::Matrix{Float64}              # n_construals × n_construals (from → to)
+    num_tasks::Int # number of tasks each agent is assigned (drawn iid from task_prob)
+    action_utility::Matrix{Float64} # n_construals × n_tasks
+    representation_cost::Vector{Float64} # length n_construals
+    λ::Float64 # scales representation cost
+    k::Union{Int,Float64} # number observed (Int for discrete, Float64 expected count for poisson)
+    max_type::Symbol # :discrete or :poisson
+    σ_fitness::Union{Float64,Nothing} # required when max_type == :poisson (fitness noise scale)
+    mutation::Matrix{Float64} # n_construals × n_construals (from → to)
     n_generations::Int
 end
 
-function compute_fitness(m::ConstrualTaskModel)
-    m.action_utility .- (m.c .* m.representation_cost)
+# Calculate probability with multinomial coefficient
+# What's the probability that my set of tasks is composed of x1 tasks of type 1, x2 tasks of type 2, etc.?
+function prob_task_combination(combination, probs)
+    counts = [count(==(i), combination) for i in eachindex(probs)]
+    multinomial_coef = factorial(length(combination)) / prod(factorial(k) for k in counts)
+    prob_product = prod(probs[i]^counts[i] for i in eachindex(probs))
+    return multinomial_coef * prob_product
+end
+
+
+function compute_fitness(m::ConstrualTaskModel, construal, task)
+    m.action_utility[construal,task] - (m.λ * m.representation_cost[construal])
 end
 
 function selection_probabilities(model::ConstrualTaskModel, freq::Vector{Float64})
-    fitness = compute_fitness(model)
-    task_prob = model.task_prob
-    probs = (freq * task_prob')
-    p_max_k = max_k_dist(vec(fitness), vec(probs), model.k)
+    # get all the task combinations
+    combs = collect(with_replacement_combinations(eachindex(model.task_prob), model.num_tasks))
+    # find the probability of each task combination
+    assignment_prob = [prob_task_combination(c, model.task_prob) for c in combs]
+    # multiply the assignment probability by the freq
+    probs = (freq * assignment_prob')
+    # find the average fitness over the tasks in each assigned task combination
+    construals = eachindex(freq)
+    fitness = map(Iterators.product(construals, combs)) do (construal, task_combination)
+        mean(compute_fitness(model, construal, task) for task in task_combination)
+    end
+    fvec = vec(fitness)
+    pvec = vec(probs)
+    # find the max-k dist over the assignment fitness
+    if model.max_type == :poisson
+        @assert model.σ_fitness !== nothing "σ_fitness required when max_type == :poisson"
+        K = Float64(model.k)
+        dists = Normal.(fvec, model.σ_fitness)
+        p_max_k = max_k_dist_poisson(dists, pvec, K)
+    else
+        p_max_k = max_k_dist(fvec, pvec, Int(model.k))
+    end
+    # reshape the probabilities back into the original shape
     P = reshape(p_max_k, size(fitness))
+    # sum the probabilities over the construals
     dropdims(sum(P; dims = 2), dims = 2)
 end
 

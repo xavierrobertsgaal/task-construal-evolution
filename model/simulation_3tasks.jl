@@ -141,22 +141,15 @@ k_phase <- unique(sort(df_phase$k))
 c_step <- if (length(c_phase) > 1) min(diff(c_phase)) else 0.02
 k_step <- if (length(k_phase) > 1) min(diff(k_phase)) else 1
 cols <- c("both" = "#E41A1C", "shortcut_only" = "#377EB8", "insurance_only" = "#4DAF4A", "neither" = "#984EA3")
-construal_levels <- c("both", "shortcut_only", "insurance_only", "neither")
-df_phase$dominant <- factor(df_phase$dominant, levels = construal_levels)
-dummy_tiles <- data.frame(c = -0.5, k = -0.5, dominant = factor(construal_levels, levels = construal_levels), dominance = 1, both = 0.25, shortcut_only = 0.25, insurance_only = 0.25, neither = 0.25)
-df_phase_plot <- rbind(df_phase, dummy_tiles)
 k_max <- max(df_phase$k)
 k_min <- min(df_phase$k)
-k_breaks <- seq(floor(k_min), ceiling(k_max), by = 1)
-p <- ggplot(df_phase_plot, aes(x = k, y = c)) +
+p <- ggplot(df_phase, aes(x = k, y = c)) +
   geom_tile(aes(fill = dominant, alpha = dominance), width = k_step, height = c_step) +
   geom_hline(data = df_boundaries, aes(yintercept = c), linewidth = 0.6, color = "grey30", linetype = "longdash") +
-  scale_fill_manual(values = cols, name = "dominant construal", na.value = "grey70", drop = FALSE, limits = construal_levels) +
-  scale_alpha_continuous(range = c(0.18, 1), limits = c(0.25, 1), breaks = c(0.25, 0.5, 0.75, 1), name = "dominance\nadvantage", labels = scales::percent) +
-  scale_x_continuous(expand = c(0, 0), breaks = k_breaks, labels = as.character(k_breaks)) +
+  scale_fill_manual(values = cols, name = "dominant construal", na.value = "grey70") +
+  scale_alpha_continuous(range = c(0.18, 1), name = "dominance\nadvantage", labels = scales::percent) +
+  scale_x_continuous(expand = c(0, 0)) +
   scale_y_continuous(expand = c(0, 0)) +
-  coord_cartesian(xlim = c(k_min, k_max), ylim = c(min(c_phase), max(c_phase))) +
-  guides(fill = guide_legend(override.aes = list(alpha = 1))) +
   labs(x = "k", y = "c", title = "Phase diagram", subtitle = "Darkness = equilibrium share of dominant") +
   theme_bw(base_size = 11) +
   theme(panel.grid = element_blank(), legend.position = "right", plot.subtitle = element_text(color = "grey40"))
