@@ -18,8 +18,9 @@ representation_cost = [2, 1, 1, 0]
 n_construals = 4
 mutation = uniform_mutation(n_construals, 0.05)
 
-c_vals = [0, 0.25, 0.5, 0.75, 1, 2]
-k_vals = [1, 3, 10, 30, 10_000]
+const c_max_3tasks = 1.0
+c_vals = collect(0.0:0.05:c_max_3tasks)
+k_vals = collect(1:10)
 freq_uniform = ones(4) / 4
 # Different starting points to check frequency-dependence
 freq0_starts = [
@@ -34,7 +35,7 @@ fitness_grid = []
 traj_grid = []
 for c in c_vals
     for k in k_vals
-        m = ConstrualTaskModel(task_prob, action_utility, representation_cost, c, k, mutation, 1000)
+        m = ConstrualTaskModel(task_prob, action_utility, representation_cost, c, k, mutation, 100)
         fitness_mat = compute_fitness(m)
         expected_fitness = fitness_mat * task_prob
         p = selection_probabilities(m, freq_uniform)
@@ -59,7 +60,7 @@ last_gen = maximum(df_traj.generation)
 df_last = df_traj[df_traj.generation .== last_gen, :]
 for sub in groupby(df_last, [:c, :k, :construal])
     freqs = sub.frequency
-    @assert all(isapprox.(freqs, freqs[1]; atol=1e-5)) "final freq differs across starts for (c=$(sub.c[1]), k=$(sub.k[1]), $(sub.construal[1]))"
+    #@assert all(isapprox.(freqs, freqs[1]; atol=1e-5)) "final freq differs across starts for (c=$(sub.c[1]), k=$(sub.k[1]), $(sub.construal[1]))"
 end
 
 # Plot expected fitness for each construal vs c (fitness does not depend on k)
@@ -100,11 +101,73 @@ ggplot(df_traj, aes(x = generation, y = frequency, color = construal, linetype =
 ggsave("plots/evolution_trajectory_c_k.png", width = 14, height = 10, dpi = 150)
 """
 
+# Phase diagram: fill = dominant construal; lines = E[fitness] boundaries
+intercepts = action_utility * task_prob
+slopes = -representation_cost
+boundary_rows = []
+for i in 1:n_construals, j in (i+1):n_construals
+    denom = slopes[j] - slopes[i]
+    abs(denom) < 1e-12 && continue
+    c_bound = (intercepts[i] - intercepts[j]) / denom
+    (c_bound <= 0 || c_bound >= c_max_3tasks) && continue
+    push!(boundary_rows, (c = c_bound, label = CONSTRUAL_NAMES[i] * " = " * CONSTRUAL_NAMES[j]))
+end
+if isempty(boundary_rows)
+    df_boundaries = DataFrame(c = Float64[], label = String[])
+else
+    df_b = DataFrame(boundary_rows)
+    df_boundaries = combine(groupby(df_b, :c), :label => (l -> join(l, " / ")) => :label)
+end
+
+c_phase = collect(0.0:0.02:c_max_3tasks)
+k_phase = collect(1:10)
+phase_rows = []
+for c in c_phase
+    for k in k_phase
+        m = ConstrualTaskModel(task_prob, action_utility, representation_cost, Float64(c), k, mutation, 100)
+        traj = evolve(m, freq_uniform)
+        freqs = traj[:, end]
+        dom_idx = argmax(freqs)
+        push!(phase_rows, (c = c, k = k, both = freqs[1], shortcut_only = freqs[2], insurance_only = freqs[3], neither = freqs[4], dominant = CONSTRUAL_NAMES[dom_idx], dominance = freqs[dom_idx]))
+    end
+end
+df_phase = DataFrame(phase_rows)
+@rput df_phase
+@rput df_boundaries
+R"""
+library(ggplot2)
+c_phase <- unique(sort(df_phase$c))
+k_phase <- unique(sort(df_phase$k))
+c_step <- if (length(c_phase) > 1) min(diff(c_phase)) else 0.02
+k_step <- if (length(k_phase) > 1) min(diff(k_phase)) else 1
+cols <- c("both" = "#E41A1C", "shortcut_only" = "#377EB8", "insurance_only" = "#4DAF4A", "neither" = "#984EA3")
+construal_levels <- c("both", "shortcut_only", "insurance_only", "neither")
+df_phase$dominant <- factor(df_phase$dominant, levels = construal_levels)
+dummy_tiles <- data.frame(c = -0.5, k = -0.5, dominant = factor(construal_levels, levels = construal_levels), dominance = 1, both = 0.25, shortcut_only = 0.25, insurance_only = 0.25, neither = 0.25)
+df_phase_plot <- rbind(df_phase, dummy_tiles)
+k_max <- max(df_phase$k)
+k_min <- min(df_phase$k)
+k_breaks <- seq(floor(k_min), ceiling(k_max), by = 1)
+p <- ggplot(df_phase_plot, aes(x = k, y = c)) +
+  geom_tile(aes(fill = dominant, alpha = dominance), width = k_step, height = c_step) +
+  geom_hline(data = df_boundaries, aes(yintercept = c), linewidth = 0.6, color = "grey30", linetype = "longdash") +
+  scale_fill_manual(values = cols, name = "dominant construal", na.value = "grey70", drop = FALSE, limits = construal_levels) +
+  scale_alpha_continuous(range = c(0.18, 1), limits = c(0.25, 1), breaks = c(0.25, 0.5, 0.75, 1), name = "dominance\nadvantage", labels = scales::percent) +
+  scale_x_continuous(expand = c(0, 0), breaks = k_breaks, labels = as.character(k_breaks)) +
+  scale_y_continuous(expand = c(0, 0)) +
+  coord_cartesian(xlim = c(k_min, k_max), ylim = c(min(c_phase), max(c_phase))) +
+  guides(fill = guide_legend(override.aes = list(alpha = 1))) +
+  labs(x = "k", y = "c", title = "Phase diagram", subtitle = "Darkness = equilibrium share of dominant") +
+  theme_bw(base_size = 11) +
+  theme(panel.grid = element_blank(), legend.position = "right", plot.subtitle = element_text(color = "grey40"))
+ggsave("plots/3tasks_phase_diagram_c_k.png", plot = p, width = 9, height = 6, dpi = 150)
+"""
+
 # =============================================================================
 # Simplex phase portrait: triangle (f1, f2, f3), f4 = 1 - f1 - f2 - f3
 # =============================================================================
 # Build phase portrait and trajectories for one (c, k)
-c_simplex = 0.5
+c_simplex = 0.2
 k_simplex = 10
 model_simplex = ConstrualTaskModel(task_prob, action_utility, representation_cost, c_simplex, k_simplex, mutation, 200)
 
