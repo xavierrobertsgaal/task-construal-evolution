@@ -10,7 +10,7 @@ export ConstrualTaskModel, compute_fitness, selection_probabilities,
 # -----------------------------------------------------------------------------
 # Model
 # -----------------------------------------------------------------------------
-struct ConstrualTaskModel
+@kwdef struct ConstrualTaskModel
     task_prob::Vector{Float64}
     num_tasks::Int # number of tasks each agent is assigned (drawn iid from task_prob)
     action_utility::Matrix{Float64} # n_construals × n_tasks

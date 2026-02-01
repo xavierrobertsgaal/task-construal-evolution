@@ -1,7 +1,14 @@
-include("evolution.jl")
-using DataFrames
+using Distributed
+nprocs() == 1 && addprocs()
+@everywhere begin
+    include("evolution.jl")
+    using DataFrames
+    using StatsBase
+end
+
 using RCall
-using StatsBase
+
+# %% --------
 
 # Selection is "best of k" over (construal, task) draws. Full beats partial only on the rare task (task 2): fitness (full, task2) = -1-c > -2 = (partial, *). That outcome has prob ≈ freq_full * 0.2 (only 10% when freq is uniform). So with small k we rarely see it; the max in the sample is usually -2 (partial), so partial is selected more often until k is large enough that at least one (full, task2) draw is likely. Hence full can have higher expected fitness (c < 0.2) but still lose at equilibrium when k < 7.
 
@@ -21,7 +28,7 @@ k = 3
 λ = 0.15
 σ = 0.01
 m = ConstrualTaskModel(task_prob, num_tasks, action_utility, representation_cost, λ, k, :poisson, σ, mutation, 10)
-traj = evolve(m, ones(n_construals) / n_construals)
+evolve(m, ones(n_construals) / n_construals)
 #df_traj = DataFrame(traj)
 
 # Fixation (fixed-point freq of "full") as function of k, lambda, num_tasks; fixed σ
@@ -31,35 +38,61 @@ lambda_vals = collect(0.0:0.05:1.0)
 k_vals = collect(1:10)
 num_tasks_vals = [1, 2, 3, 4, 5, 6, 7, 8]
 freq_uniform = ones(n_construals) / n_construals
-fixation_rows = []
-for λ in lambda_vals
-    for k in k_vals
-        for n_t in num_tasks_vals
-            m_pt = ConstrualTaskModel(task_prob, n_t, action_utility, representation_cost, λ, Float64(k), :poisson, σ_fixed, mutation, n_gen)
-            traj_pt = evolve(m_pt, freq_uniform)
-            freq_full = traj_pt[1, end]
-            dominant = freq_full > 0.5 ? "full" : (freq_full < 0.5 ? "partial" : "neither")
-            push!(fixation_rows, (lambda = λ, k = k, num_tasks = n_t, freq_full = freq_full, dominant = dominant))
-        end
-    end
+
+# %% --------
+
+params = grid(
+    σ_fitness = [0.01, .05, .25],
+    lambda = 0.0:0.1:1.0,
+    k = 1:10,
+    num_tasks = [1, 2, 4, 8],
+)
+
+df_full = dataframe(params, parallel=true) do prm
+    m_pt = ConstrualTaskModel(; # NOTE the ;
+        task_prob,
+        prm.num_tasks,
+        action_utility,
+        representation_cost,
+        λ=prm.lambda,
+        k=float(prm.k),
+        max_type=:poisson,
+        prm.σ_fitness,
+        mutation,
+        n_generations=100,
+    )
+    traj_pt = evolve(m_pt, freq_uniform)
+    freq_full = traj_pt[1, end]
+    dominant = freq_full > 0.5 ? "full" : (freq_full < 0.5 ? "partial" : "neither")
+    (;freq_full, dominant, trajectory=traj_pt[1, :])
 end
-df_fixation = DataFrame(fixation_rows)
+df_fixation = select(trajectories, Not(:trajectory))
+
+
+# %% --------
+
 task_prob_str = "[" * join(round.(task_prob; digits=2), ", ") * "]"
 sigma_fixed = σ_fixed
+
 @rput df_fixation k_vals sigma_fixed n_gen task_prob_str
+
 R"""
 library(ggplot2)
 p <- ggplot(df_fixation, aes(x = k, y = lambda, fill = freq_full)) +
-  geom_tile(width = 0.9, height = 0.02) +
+  geom_raster() +
   scale_fill_viridis_c(option = "plasma", limits = c(0, 1), name = "freq(full)\nat fixation") +
-  facet_wrap(~ num_tasks, labeller = labeller(num_tasks = function(x) paste("num_tasks =", x))) +
+  facet_grid(σ_fitness ~ num_tasks, labeller=label_both) +
   labs(x = "k (expected number observed)", y = expression(lambda),
     title = paste0("Freq(full) at gen ", n_gen),
-    subtitle = paste0("Fitness noise σ = ", sigma_fixed, ", Task probs = ", task_prob_str)) +
+    subtitle = paste0("Task probs = ", task_prob_str)) +
   scale_x_continuous(breaks = k_vals) +
-  theme_bw()
+  coord_cartesian(xlim=c(NULL), ylim=c(0, 0.5)) +
+  geom_hline(yintercept=.1, color="white", linetype="dashed") + # CHECK THIS: threshold for optimal?
+  theme_minimal()
 ggsave("plots/2tasks_fixation_k_lambda_num_tasks.png", plot = p, width = 8, height = 5, dpi = 150)
 """
+
+# %% --------
 
 # lambda_vals = collect(-0.05:0.05:1.05)
 # k_vals = [1, 2, 3, 5, 7, 9]
