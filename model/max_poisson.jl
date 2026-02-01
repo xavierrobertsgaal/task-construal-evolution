@@ -15,10 +15,13 @@ function max_k_dist_poisson(
     atol::Float64 = 0.0,
     normalize::Bool = true,
 )
+
     λ = K .* probs
 
     a = minimum(minimum.(dists))
     b = maximum(maximum.(dists))
+
+    @assert (b - a) > 1e-12 "Interval [a, b] must be non-degenerate. Did you set σ=0?"
 
     res = zeros(Float64, length(dists))
 

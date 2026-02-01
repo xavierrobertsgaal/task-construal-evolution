@@ -1,6 +1,7 @@
 using LinearAlgebra
+using Distributed
 
-export barycentric_to_cartesian, displacement_to_cartesian
+export barycentric_to_cartesian, displacement_to_cartesian, dataframe, grid
 
 function barycentric_to_cartesian(f1, f2, f3)
     x = f2 + f3 / 2
