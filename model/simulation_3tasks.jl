@@ -21,7 +21,7 @@ mutation = uniform_mutation(n_construals, 0.05)
 n_gens = 100
 task_prob_vals = [[.6, .2, .2], [.7, .15, .15], [.8, .1, .1], [.9, .05, .05]]
 λ_vals = collect(0.0:0.05:1.0)
-σ_vals = collect(0.05:0.05:1.0)
+σ_vals = collect(0.01:0.01:0.1)
 k_vals = collect(1:10)
 num_tasks_vals = collect(1:5)
 
