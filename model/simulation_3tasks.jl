@@ -1,7 +1,11 @@
-include("evolution.jl")
-include("utils.jl")
+using Distributed
 using RCall
 using DataFrames
+using JLD2
+using CSV
+
+@everywhere include("evolution.jl")
+@everywhere include("utils.jl")
 
 const CONSTRUAL_NAMES = ["both", "shortcut_only", "insurance_only", "neither"]
 
@@ -18,127 +22,121 @@ representation_cost = [2, 1, 1, 0]
 n_construals = length(representation_cost)
 freq_uniform = ones(n_construals) / n_construals
 mutation = uniform_mutation(n_construals, 0.05)
-n_gens = 30
+n_gens = 100
 task_prob_vals = [[0.6, 0.2, 0.2], [0.7, 0.15, 0.15], [0.8, 0.1, 0.1], [0.9, 0.05, 0.05]]
 λ_vals = collect(0.0:0.05:1.0)
-σ_vals = collect(0.01:0.01:0.1)
+σ_vals = collect(0.01:0.02:0.25)
 k_vals = collect(1:10)
-num_tasks_vals = collect(1:5)
+num_tasks_vals = collect(1:8)
 
 params = [merge(p, (; task_probs=tp)) for p in grid(
-    λ = λ_vals[1:3],
-    σ = σ_vals[1:3],
-    k = k_vals[1:3],
-    num_tasks = num_tasks_vals[1:3],
+    λ = λ_vals,
+    σ = σ_vals,
+    k = k_vals,
+    num_tasks = num_tasks_vals,
 ) for tp in task_prob_vals]
 
-println("Running $(reduce(.*, size(params))) simulations")
+df_full = DataFrame()
+if isfile("df_full.jld2")
+    df_full = load("df_full.jld2")["df_full"]
+    params_already_run = unique(select(df_full, [:λ, :σ, :k, :num_tasks, :task_probs]))
+    params_to_run = antijoin(DataFrame(params), params_already_run, on=[:λ, :σ, :k, :num_tasks, :task_probs])
+    params = [ (; row...) for row in eachrow(params_to_run) ]
+end
 
-df_full = dataframe(params, parallel=true) do param
+println("Running $(length(params)) simulations")
+
+if !isempty(params)
+    df_new = dataframe(params, parallel=true) do param
     m = ConstrualTaskModel(param.task_probs, param.num_tasks, action_utility, representation_cost, param.λ, param.k, :poisson, param.σ, mutation, n_gens)
     traj = evolve(m, freq_uniform)
-    dominant = CONSTRUAL_NAMES[argmax(traj[:, end])]
-    [(; construal = CONSTRUAL_NAMES[i], trajectory = traj[i, :], freq_end = traj[i, end], dominant) for i in 1:n_construals]
+    freqs_end = traj[:, end]
+    dominant = (maximum(freqs_end) - minimum(freqs_end) <= 0.05) ? "none_dominate" : CONSTRUAL_NAMES[argmax(freqs_end)]
+    map(1:n_construals) do i
+        (; construal = CONSTRUAL_NAMES[i], trajectory = traj[i, :], freq_end = traj[i, end], dominant)
+    end
+end
+    df_full = nrow(df_full) > 0 ? vcat(df_full, df_new) : df_new
 end
 df_fixation = select(df_full, Not(:trajectory))
 
+# serialize df_full to a JLD2 file
+jldsave("df_full.jld2"; df_full)
 
-# verify convergence - the change between last 10 gens should not exhibit massive frequency changes
-@assert all([abs(t[end-10] - t[end]) < 0.05 for t in df_full.trajectory]) "At least one trajectory did not converge"
+# save df_fixation to a .csv
+CSV.write("df_fixation.csv", df_fixation)
 
-# Plot expected fitness for each construal vs c (fitness does not depend on k)
-df_fitness = plot_expected_fitness(df_full)
+# confirm that all trajectories do not change by more than 0.05 in the last 10 generations
+@assert all([abs(t[lastindex(t)-10] - t[lastindex(t)]) < 0.05 for t in df_full.trajectory]) "At least one trajectory did not converge"
 
-# # Plot selection probabilities in the first generation for each construal vs c and k
-# df_probs = DataFrame(probs_grid)
-# @rput df_probs
-# R"""
-# library(ggplot2)
-# ggplot(df_probs, aes(x = c, y = probability, color = construal)) +
-#   geom_line(linewidth = 1) +
-#   facet_wrap(~ k, labeller = label_both) +
-#   labs(x = "c", y = "probability", title = "First generation selection probabilities vs c and k") +
-#   theme_bw()
-# ggsave("plots/selection_probabilities_c_k.png", width = 10, height = 8, dpi = 150)
-# """
 
-# # Plot evolution trajectory: frequency vs generation, one panel per (c, k), linetype = starting point
+# # Evolution trajectory from df_full: subset then unnest trajectory
+# sub_traj = df_full[
+#     (df_full.σ .== σ_vals[1]) .&
+#     (df_full.num_tasks .== num_tasks_vals[1]) .&
+#     map(t -> t == task_prob_vals[1], df_full.task_probs),
+#     [:λ, :k, :construal, :trajectory]
+# ]
+# traj_rows = [ (lambda = row.λ, k = row.k, construal = row.construal, generation = gen - 1, frequency = row.trajectory[gen]) for row in eachrow(sub_traj) for gen in 1:length(row.trajectory) ]
+# df_traj = DataFrame(traj_rows)
 # @rput df_traj
 # R"""
+# dir.create("plots", showWarnings = FALSE)
 # library(ggplot2)
-# ggplot(df_traj, aes(x = generation, y = frequency, color = construal, linetype = start)) +
+# ggplot(df_traj, aes(x = generation, y = frequency, color = construal)) +
 #   geom_line(linewidth = 0.8) +
-#   facet_grid(k ~ c, labeller = label_both) +
-#   labs(x = "generation", y = "frequency", title = "Evolution trajectory by starting point") +
+#   facet_grid(k ~ lambda, labeller = label_both) +
+#   labs(x = "generation", y = "frequency", title = "Evolution trajectory (subset: sigma[1], num_tasks[1], task_probs[1])") +
 #   theme_bw() +
-#   coord_cartesian(xlim = c(0, 100))
-# ggsave("plots/evolution_trajectory_c_k.png", width = 14, height = 10, dpi = 150)
+#   coord_cartesian(xlim = c(0, max(df_traj$generation)))
+# ggsave("plots/3tasks_evolution_trajectory.png", width = 14, height = 10, dpi = 150)
 # """
 
-# # Phase diagram: fill = dominant construal; lines = E[fitness] boundaries
-# intercepts = action_utility * task_prob
+# # Phase diagram from df_fixation: unstack construal -> freq_end, add dominance
+# df_dominant_construal = combine(groupby(df_full, [:λ, :σ, :k, :num_tasks, :task_probs]), :dominant => first => :dominant_construal)
+# df_phase = unstack(df_fixation, :construal, :freq_end)
+# df_phase.dominance = max.(df_phase.both, df_phase.shortcut_only, df_phase.insurance_only, df_phase.neither)
+# λ_max = maximum(df_phase.λ)
 # slopes = -representation_cost
 # boundary_rows = []
-# for i in 1:n_construals, j in (i+1):n_construals
-#     denom = slopes[j] - slopes[i]
-#     abs(denom) < 1e-12 && continue
-#     c_bound = (intercepts[i] - intercepts[j]) / denom
-#     (c_bound <= 0 || c_bound >= c_max_3tasks) && continue
-#     push!(boundary_rows, (c = c_bound, label = CONSTRUAL_NAMES[i] * " = " * CONSTRUAL_NAMES[j]))
-# end
-# if isempty(boundary_rows)
-#     df_boundaries = DataFrame(c = Float64[], label = String[])
-# else
-#     df_b = DataFrame(boundary_rows)
-#     df_boundaries = combine(groupby(df_b, :c), :label => (l -> join(l, " / ")) => :label)
-# end
-
-# c_phase = collect(0.0:0.02:c_max_3tasks)
-# k_phase = collect(1:10)
-# phase_rows = []
-# for c in c_phase
-#     for k in k_phase
-#         m = ConstrualTaskModel(task_prob, action_utility, representation_cost, Float64(c), k, mutation, 100)
-#         traj = evolve(m, freq_uniform)
-#         freqs = traj[:, end]
-#         dom_idx = argmax(freqs)
-#         push!(phase_rows, (c = c, k = k, both = freqs[1], shortcut_only = freqs[2], insurance_only = freqs[3], neither = freqs[4], dominant = CONSTRUAL_NAMES[dom_idx], dominance = freqs[dom_idx]))
+# for (tp_idx, tp) in enumerate(task_prob_vals)
+#     intercepts = action_utility * tp
+#     for i in 1:n_construals, j in (i+1):n_construals
+#         denom = slopes[j] - slopes[i]
+#         abs(denom) < 1e-12 && continue
+#         c_bound = (intercepts[i] - intercepts[j]) / denom
+#         (c_bound <= 0 || c_bound >= λ_max) && continue
+#         push!(boundary_rows, (task_probs_id = tp_idx, c = c_bound, label = CONSTRUAL_NAMES[i] * " = " * CONSTRUAL_NAMES[j]))
 #     end
 # end
-# df_phase = DataFrame(phase_rows)
-# @rput df_phase
-# @rput df_boundaries
+# df_boundaries = isempty(boundary_rows) ? DataFrame(task_probs_id = Int[], c = Float64[], label = String[]) : combine(groupby(DataFrame(boundary_rows), [:task_probs_id, :c]), :label => (l -> join(l, " / ")) => :label)
+# df_phase.task_probs_id = [findfirst(isequal(tp), task_prob_vals) for tp in df_phase.task_probs]
+# λ_u = sort(unique(df_phase.λ))
+# k_u = sort(unique(df_phase.k))
+# lambda_step = length(λ_u) > 1 ? minimum(diff(λ_u)) : 0.05
+# k_step = length(k_u) > 1 ? minimum(diff(k_u)) : 1
+# df_phase_r = rename(df_phase, :λ => :lambda)
+# @rput df_phase_r df_boundaries lambda_step k_step
 # R"""
 # library(ggplot2)
-# c_phase <- unique(sort(df_phase$c))
-# k_phase <- unique(sort(df_phase$k))
-# c_step <- if (length(c_phase) > 1) min(diff(c_phase)) else 0.02
-# k_step <- if (length(k_phase) > 1) min(diff(k_phase)) else 1
-# cols <- c("both" = "#E41A1C", "shortcut_only" = "#377EB8", "insurance_only" = "#4DAF4A", "neither" = "#984EA3")
-# k_max <- max(df_phase$k)
-# k_min <- min(df_phase$k)
-# p <- ggplot(df_phase, aes(x = k, y = c)) +
-#   geom_tile(aes(fill = dominant, alpha = dominance), width = k_step, height = c_step) +
+# cols <- c("both" = "#E41A1C", "shortcut_only" = "#377EB8", "insurance_only" = "#4DAF4A", "neither" = "#984EA3", "none_dominate" = "grey55")
+# p <- ggplot(df_phase_r, aes(x = k, y = lambda)) +
+#   geom_tile(aes(fill = dominant, alpha = dominance), width = k_step, height = lambda_step) +
 #   geom_hline(data = df_boundaries, aes(yintercept = c), linewidth = 0.6, color = "grey30", linetype = "longdash") +
+#   facet_wrap(~ task_probs_id, labeller = labeller(task_probs_id = function(x) paste("task_probs", x))) +
 #   scale_fill_manual(values = cols, name = "dominant construal", na.value = "grey70") +
 #   scale_alpha_continuous(range = c(0.18, 1), name = "dominance\nadvantage", labels = scales::percent) +
 #   scale_x_continuous(expand = c(0, 0)) +
 #   scale_y_continuous(expand = c(0, 0)) +
-#   labs(x = "k", y = "c", title = "Phase diagram", subtitle = "Darkness = equilibrium share of dominant") +
+#   labs(x = "k", y = "lambda", title = "Phase diagram (from df_full)", subtitle = "Darkness = equilibrium share of dominant; hlines = E[fitness] boundaries per task_probs") +
 #   theme_bw(base_size = 11) +
 #   theme(panel.grid = element_blank(), legend.position = "right", plot.subtitle = element_text(color = "grey40"))
-# ggsave("plots/3tasks_phase_diagram_c_k.png", plot = p, width = 9, height = 6, dpi = 150)
+# ggsave("plots/3tasks_phase_diagram.png", plot = p, width = 9, height = 6, dpi = 150)
 # """
 
-# # =============================================================================
-# # Simplex phase portrait: triangle (f1, f2, f3), f4 = 1 - f1 - f2 - f3
-# # =============================================================================
-# # Build phase portrait and trajectories for one (c, k)
-# c_simplex = 0.2
-# k_simplex = 10
-# model_simplex = ConstrualTaskModel(task_prob, action_utility, representation_cost, c_simplex, k_simplex, mutation, 200)
-
-# # Grid in simplex (f1, f2, f3): fine and dense so flow direction is clear near the fixed point
+# # Simplex phase portrait: use first param from df_full
+# first_param = (λ = df_full.λ[1], σ = df_full.σ[1], k = df_full.k[1], num_tasks = df_full.num_tasks[1], task_probs = df_full.task_probs[1])
+# model_simplex = ConstrualTaskModel(first_param.task_probs, first_param.num_tasks, action_utility, representation_cost, first_param.λ, first_param.k, :poisson, first_param.σ, mutation, 200)
 # step = 0.04
 # arrow_scale = 0.08
 # vector_field = []
@@ -157,53 +155,31 @@ df_fitness = plot_expected_fitness(df_full)
 #         push!(vector_field, (x = x, y = y, xend = x + arrow_scale * (x_next - x), yend = y + arrow_scale * (y_next - y)))
 #     end
 # end
-
-# # Trajectories from each start
-# traj_simplex = []
-# for (start_name, freq0) in freq0_starts
-#     path = evolve(model_simplex, freq0)
-#     for gen in axes(path, 2)
-#         f1, f2, f3 = path[1, gen], path[2, gen], path[3, gen]
-#         x, y = barycentric_to_cartesian(f1, f2, f3)
-#         push!(traj_simplex, (start = start_name, generation = gen - 1, x = x, y = y))
-#     end
-# end
-
-# # Fixed point
+# traj_matrix = reduce(hcat, df_full.trajectory[1:n_construals])
+# traj_simplex = [ (generation = g - 1, x = barycentric_to_cartesian(traj_matrix[1, g], traj_matrix[2, g], traj_matrix[3, g])[1], y = barycentric_to_cartesian(traj_matrix[1, g], traj_matrix[2, g], traj_matrix[3, g])[2]) for g in 1:size(traj_matrix, 2) ]
 # fp = find_fixed_point(model_simplex, freq_uniform)
 # fp_x, fp_y = barycentric_to_cartesian(fp[1], fp[2], fp[3])
-
-# # Triangle vertices for outline (f1=1, f2=1, f3=1 at the three vertices)
-# tri_vertices = [
-#     (x = 0.0, y = 0.0),
-#     (x = 1.0, y = 0.0),
-#     (x = 0.5, y = sqrt(3) / 2),
-#     (x = 0.0, y = 0.0),
-# ]
-# df_tri_labels = DataFrame(
-#     label = ["both", "shortcut_only", "insurance_only"],
-#     x = [0.0, 1.0, 0.5],
-#     y = [-0.08, -0.08, sqrt(3) / 2 + 0.08],
-# )
-
+# tri_vertices = [ (x = 0.0, y = 0.0), (x = 1.0, y = 0.0), (x = 0.5, y = sqrt(3) / 2), (x = 0.0, y = 0.0) ]
+# df_tri_labels = DataFrame(label = ["both", "shortcut_only", "insurance_only"], x = [0.0, 1.0, 0.5], y = [-0.08, -0.08, sqrt(3) / 2 + 0.08])
 # df_vec = DataFrame(vector_field)
 # df_traj_simplex = DataFrame(traj_simplex)
 # df_tri = DataFrame(tri_vertices)
-# @rput df_vec df_traj_simplex df_tri df_tri_labels fp_x fp_y c_simplex k_simplex
+# λ_simplex = first_param.λ
+# k_simplex = first_param.k
+# @rput df_vec df_traj_simplex df_tri df_tri_labels fp_x fp_y λ_simplex k_simplex
 # R"""
 # library(ggplot2)
-# # Triangle outline
 # p <- ggplot() +
 #   geom_path(data = df_tri, aes(x = x, y = y), linewidth = 0.5, colour = "gray50") +
 #   geom_text(data = df_tri_labels, aes(x = x, y = y, label = label), size = 3) +
 #   geom_segment(data = df_vec, aes(x = x, y = y, xend = xend, yend = yend),
 #                arrow = arrow(length = unit(0.04, "inches")), linewidth = 0.15, colour = "gray35", alpha = 0.7) +
-#   geom_path(data = df_traj_simplex, aes(x = x, y = y, colour = start), linewidth = 0.9) +
+#   geom_path(data = df_traj_simplex, aes(x = x, y = y), linewidth = 0.9, colour = "darkblue") +
 #   annotate("point", x = fp_x, y = fp_y, size = 4, colour = "black", fill = "yellow", pch = 21) +
 #   coord_fixed() +
-#   labs(x = "", y = "", title = paste0("Simplex dynamics (c = ", c_simplex, ", k = ", k_simplex, ")")) +
+#   labs(x = "", y = "", title = paste0("Simplex dynamics (λ = ", λ_simplex, ", k = ", k_simplex, ") from df_full")) +
 #   theme_bw() +
 #   theme(panel.grid = element_blank(), axis.ticks = element_blank(), axis.text = element_blank())
-# ggsave("plots/simplex_phase_portrait.png", p, width = 7, height = 6, dpi = 150)
+# ggsave("plots/3tasks_simplex_phase_portrait.png", p, width = 7, height = 6, dpi = 150)
 # """
 
