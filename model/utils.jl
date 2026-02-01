@@ -40,7 +40,6 @@ function dataframe(f, params; parallel=false, pbar=@isdefined(progress_map) && p
             return [(;prm..., res...)]
         elseif res isa Vector{<:NamedTuple}
             map(res) do row
-                ismissing(res) && return missing
                 (;prm..., row...)
             end
         else

@@ -18,32 +18,33 @@ representation_cost = [2, 1, 1, 0]
 n_construals = length(representation_cost)
 freq_uniform = ones(n_construals) / n_construals
 mutation = uniform_mutation(n_construals, 0.05)
-n_gens = 100
-task_prob_vals = [[.6, .2, .2], [.7, .15, .15], [.8, .1, .1], [.9, .05, .05]]
+n_gens = 30
+task_prob_vals = [[0.6, 0.2, 0.2], [0.7, 0.15, 0.15], [0.8, 0.1, 0.1], [0.9, 0.05, 0.05]]
 λ_vals = collect(0.0:0.05:1.0)
 σ_vals = collect(0.01:0.01:0.1)
 k_vals = collect(1:10)
 num_tasks_vals = collect(1:5)
 
-params = grid(
-    task_probs = task_prob_vals,
-    λ = λ_vals,
-    σ = σ_vals,
-    k = k_vals,
-    num_tasks = num_tasks_vals,
-)
+params = [merge(p, (; task_probs=tp)) for p in grid(
+    λ = λ_vals[1:3],
+    σ = σ_vals[1:3],
+    k = k_vals[1:3],
+    num_tasks = num_tasks_vals[1:3],
+) for tp in task_prob_vals]
+
+println("Running $(reduce(.*, size(params))) simulations")
+
 df_full = dataframe(params, parallel=true) do param
     m = ConstrualTaskModel(param.task_probs, param.num_tasks, action_utility, representation_cost, param.λ, param.k, :poisson, param.σ, mutation, n_gens)
     traj = evolve(m, freq_uniform)
-    freq_full = traj[1, end]
-    dominant = freq_full > 0.5 ? "full" : (freq_full < 0.5 ? "partial" : "neither")
-    (;freq_full, dominant, trajectory=traj[1, :])
+    dominant = CONSTRUAL_NAMES[argmax(traj[:, end])]
+    [(; construal = CONSTRUAL_NAMES[i], trajectory = traj[i, :], freq_end = traj[i, end], dominant) for i in 1:n_construals]
 end
 df_fixation = select(df_full, Not(:trajectory))
 
 
-# verify convergence - the last 10 gens should not exhibit massive frequency changes
-@assert all(diff(df_full.trajectory[end-10:end]) .< 0.05) "Trajectory did not converge"
+# verify convergence - the change between last 10 gens should not exhibit massive frequency changes
+@assert all([abs(t[end-10] - t[end]) < 0.05 for t in df_full.trajectory]) "At least one trajectory did not converge"
 
 # Plot expected fitness for each construal vs c (fitness does not depend on k)
 df_fitness = plot_expected_fitness(df_full)
