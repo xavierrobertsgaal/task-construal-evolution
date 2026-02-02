@@ -1,11 +1,15 @@
 using Distributed
 using RCall
-using DataFrames
 using JLD2
 using CSV
 
-@everywhere include("evolution.jl")
-@everywhere include("utils.jl")
+nprocs() == 1 && addprocs()
+@everywhere begin
+    include("evolution.jl")
+    include("utils.jl")
+    using DataFrames
+    using StatsBase
+end
 
 const CONSTRUAL_NAMES = ["both", "shortcut_only", "insurance_only", "neither"]
 
@@ -69,6 +73,36 @@ CSV.write("df_fixation.csv", df_fixation)
 # confirm that all trajectories do not change by more than 0.05 in the last 10 generations
 @assert all([abs(t[lastindex(t)-10] - t[lastindex(t)]) < 0.05 for t in df_full.trajectory]) "At least one trajectory did not converge"
 
+
+# Plot one trajectory from df_full with sigma = 0.01, num_tasks = 1, task_probs = [0.6, 0.2, 0.2], k = 3, lambda = 0.3
+sub_sigma = 0.01
+sub_num_tasks = 8
+sub_task_probs = [0.9, 0.05, 0.05]
+sub_k = 5
+sub_lambda = 0.1
+sub_idx = (df_full.σ .== sub_sigma) .&
+          (df_full.num_tasks .== sub_num_tasks) .&
+          map(t -> t == sub_task_probs, df_full.task_probs) .&
+          (df_full.k .== sub_k) .&
+          (df_full.λ .== sub_lambda)
+
+one_traj = df_full[sub_idx, [:λ, :k, :construal, :trajectory]]
+traj_rows = [ (lambda = row.λ, k = row.k, construal = row.construal, generation = gen - 1, frequency = row.trajectory[gen]) for row in eachrow(one_traj) for gen in 1:length(row.trajectory) ]
+df_traj = DataFrame(traj_rows)
+sub_task_probs_str = join(string.(sub_task_probs), "_")
+subtitle_str = "σ = $(sub_sigma), num_tasks = $(sub_num_tasks), task_probs = [$(join(sub_task_probs, ", "))], k = $(sub_k), λ = $(sub_lambda)"
+fname = "plots/3tasks_evolution_trajectory_sigma_$(sub_sigma)_num_tasks_$(sub_num_tasks)_task_probs_$(sub_task_probs_str)_k_$(sub_k)_lambda_$(sub_lambda).png"
+@rput df_traj subtitle_str fname
+R"""
+library(ggplot2)
+ggplot(df_traj, aes(x = generation, y = frequency, color = construal)) +
+  geom_line(linewidth = 0.8) +
+  labs(x = "Generation", y = "Population proportion", title = "Evolution trajectory", subtitle = subtitle_str) +
+  coord_cartesian(xlim = c(0, 25)) +
+  scale_color_manual(values = c("both" = "#E41A1C", "shortcut_only" = "#377EB8", "insurance_only" = "#4DAF4A", "neither" = "#984EA3"), name = "Construal") +
+  theme_bw()
+ggsave(fname, width = 6, height = 4, dpi = 150)
+"""
 
 # # Evolution trajectory from df_full: subset then unnest trajectory
 # sub_traj = df_full[

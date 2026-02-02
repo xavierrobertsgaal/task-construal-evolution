@@ -1,98 +1,131 @@
 using Distributed
+using RCall
+using JLD2
+using CSV
 nprocs() == 1 && addprocs()
 @everywhere begin
     include("evolution.jl")
+    include("utils.jl")
     using DataFrames
     using StatsBase
+    using LinearAlgebra
 end
 
-using RCall
-
-# %% --------
 
 # Selection is "best of k" over (construal, task) draws. Full beats partial only on the rare task (task 2): fitness (full, task2) = -1-c > -2 = (partial, *). That outcome has prob ≈ freq_full * 0.2 (only 10% when freq is uniform). So with small k we rarely see it; the max in the sample is usually -2 (partial), so partial is selected more often until k is large enough that at least one (full, task2) draw is likely. Hence full can have higher expected fitness (c < 0.2) but still lose at equilibrium when k < 7.
 
+# %% -------- Model parameters
 const CONSTRUAL_NAMES_2 = ["full", "partial"]
-
-task_prob = [0.9, 0.1]
-action_utility = [
+const action_utility = [
     -2.0 -1.0
     -2.0 -2.0
 ]
-representation_cost = [1.0, 0.0]
-n_construals = 2
-num_tasks = 2
-mutation = uniform_mutation(n_construals, 0.05)
-
-k = 3
-λ = 0.15
-σ = 0.01
-m = ConstrualTaskModel(task_prob, num_tasks, action_utility, representation_cost, λ, k, :poisson, σ, mutation, 10)
-evolve(m, ones(n_construals) / n_construals)
-#df_traj = DataFrame(traj)
-
-# Fixation (fixed-point freq of "full") as function of k, lambda, num_tasks; fixed σ
-σ_fixed = 0.01
-n_gen = 100
-lambda_vals = collect(0.0:0.05:1.0)
-k_vals = collect(1:10)
-num_tasks_vals = [1, 2, 3, 4, 5, 6, 7, 8]
-freq_uniform = ones(n_construals) / n_construals
+const representation_cost = [1.0, 0.0]
+const n_gens = 100
+const n_construals = length(representation_cost)
+const mutation = uniform_mutation(n_construals, 0.05)
+const freq_uniform = ones(n_construals) / n_construals
 
 # %% --------
 
 params = grid(
-    σ_fitness = [0.01, .05, .25],
-    lambda = 0.0:0.1:1.0,
-    k = 1:10,
-    num_tasks = [1, 2, 4, 8],
+    σ = 0.01,
+    task_probs = [[0.8, 0.2], [0.9, 0.1]],
+    num_tasks = 1,
+    λ = collect(0.0:0.05:1.05),
+    k = collect(1:10)
 )
 
-df_full = dataframe(params, parallel=true) do prm
-    m_pt = ConstrualTaskModel(; # NOTE the ;
-        task_prob,
-        prm.num_tasks,
-        action_utility,
-        representation_cost,
-        λ=prm.lambda,
-        k=float(prm.k),
+df_full = dataframe(params, parallel=true) do param
+    m_pt = ConstrualTaskModel(;
+        task_prob=param.task_probs,
+        num_tasks=param.num_tasks,
+        action_utility=action_utility,
+        representation_cost=representation_cost,
+        λ=param.λ,
+        k=float(param.k),
         max_type=:poisson,
-        prm.σ_fitness,
-        mutation,
-        n_generations=100,
+        σ_fitness=param.σ,
+        mutation=mutation,
+        n_generations=n_gens,
     )
     traj_pt = evolve(m_pt, freq_uniform)
-    freq_full = traj_pt[1, end]
-    dominant = freq_full > 0.5 ? "full" : (freq_full < 0.5 ? "partial" : "neither")
-    (;freq_full, dominant, trajectory=traj_pt[1, :])
+    map(1:n_construals) do i
+        (; construal = CONSTRUAL_NAMES_2[i], trajectory = traj_pt[i, :], freq_end = traj_pt[i, end], dominant = (maximum(traj_pt[:, end]) - minimum(traj_pt[:, end]) <= 0.05) ? "none_dominate" : CONSTRUAL_NAMES_2[argmin(traj_pt[:, end])])
+    end
 end
-df_fixation = select(trajectories, Not(:trajectory))
+df_fixation = select(df_full,Not(:trajectory))
 
+# save the dataframe to a JLD2 file and the fixation dataframe to a .csv
+jldsave("df_full_2tasks.jld2"; df_full)
+CSV.write("df_fixation_2tasks.csv", df_fixation)
 
 # %% --------
 
-task_prob_str = "[" * join(round.(task_prob; digits=2), ", ") * "]"
-sigma_fixed = σ_fixed
+# Prepare parameters for R plotting - look at two values of task_probs for the same lambda and k
 
-@rput df_fixation k_vals sigma_fixed n_gen task_prob_str
-
+lambda = 0.5
+k = 7
+sub = filter(row -> row.λ == lambda && row.k == k, df_full)
+df_plot = DataFrame([(lambda = row.λ, k = row.k, construal = row.construal, task2_prob = row.task_probs[2], generation = gen - 1, frequency = row.trajectory[gen]) for row in eachrow(sub) for gen in 1:length(row.trajectory)])
+@rput df_plot lambda k
 R"""
 library(ggplot2)
-p <- ggplot(df_fixation, aes(x = k, y = lambda, fill = freq_full)) +
-  geom_raster() +
-  scale_fill_viridis_c(option = "plasma", limits = c(0, 1), name = "freq(full)\nat fixation") +
-  facet_grid(σ_fitness ~ num_tasks, labeller=label_both) +
-  labs(x = "k (expected number observed)", y = expression(lambda),
-    title = paste0("Freq(full) at gen ", n_gen),
-    subtitle = paste0("Task probs = ", task_prob_str)) +
-  scale_x_continuous(breaks = k_vals) +
-  coord_cartesian(xlim=c(NULL), ylim=c(0, 0.5)) +
-  geom_hline(yintercept=.1, color="white", linetype="dashed") + # CHECK THIS: threshold for optimal?
-  theme_minimal()
-ggsave("plots/2tasks_fixation_k_lambda_num_tasks.png", plot = p, width = 8, height = 5, dpi = 150)
+ggplot(df_plot, aes(x = generation, y = frequency, color = construal, linewidth = as.factor(task2_prob))) +
+  geom_line(linewidth = 0.8) +
+  labs(x = "Generation", y = "Population proportion", title = "As the rare task grows rarer, the partial map is favored more", subtitle = paste0("ψ = ", lambda, ", λ = ", k)) +
+  coord_cartesian(xlim = c(0, 100)) +
+  scale_color_manual(values = c("full" = "#F8766D", "partial" = "#00BFC4"), name = "Map type", labels = c("full" = "Full map", "partial" = "Partial map")) +
+  scale_linetype_manual(values = c("0.2" = "solid", "0.1" = "dotdash"), name = "Probability of rare task") +
+  theme_bw()
+ggsave(paste0("plots/2tasks_evolution_trajectory_lambda_",lambda,"_k_",k,"_vary_task_prob.png"), width = 6, height = 4, dpi = 150)
 """
 
 # %% --------
+
+# Now look at two values of lambda for the same k and task_prob
+
+lambda1 = 0.3
+lambda2 = 1.0
+k = 7
+task_prob = [0.8, 0.2]
+sub = filter(row -> row.k == k && row.task_probs == task_prob && row.λ in (lambda1, lambda2), df_full)
+df_plot = DataFrame([(lambda = row.λ, k = row.k, construal = row.construal, generation = gen - 1, frequency = row.trajectory[gen])
+    for row in eachrow(sub) for gen in 1:length(row.trajectory)])
+df_plot.linewidth_val = ifelse.(df_plot.lambda .== lambda1, 0.4, 1.0)
+@rput df_plot k lambda1 lambda2 task_prob
+R"""
+library(ggplot2)
+ggplot(df_plot, aes(x = generation, y = frequency, color = construal, linewidth = factor(linewidth_val))) +
+  geom_line() +
+  labs(x = "Generation", y = "Population proportion", title = "Increasing computational cost favors the partial map", subtitle = bquote(P(g[2]) == .(task_prob[2]) ~ "," ~ lambda == .(k))) +
+  coord_cartesian(xlim = c(0, 100)) +
+  scale_color_manual(values = c("full" = "#F8766D", "partial" = "#00BFC4"), name = "Map type", labels = c("full" = "Full map", "partial" = "Partial map")) +
+  scale_linewidth_manual(values = c("0.4" = 0.4, "1" = 1.0), name = "ψ") +
+  theme_bw()
+ggsave(paste0("plots/2tasks_evolution_trajectory_task_prob_g2_", task_prob[2], "_k_", k, "_vary_lambda.png"), width = 6, height = 4, dpi = 150)
+"""
+
+# %% --------
+
+# Heatmap: p(include shortcut) vs k and utility (num_tasks * rare task prob - lambda)
+df_heat = filter(row -> row.construal == "full", df_fixation)
+df_heat = select(df_heat, :λ, :k, :num_tasks, :task_probs, :freq_end)
+df_heat.freq_full = df_heat.freq_end
+df_heat.utility = getindex.(df_heat.task_probs, 2) .* df_heat.num_tasks .- df_heat.λ
+df_heat = select(df_heat, Not(:freq_end))
+@rput df_heat
+R"""
+library(ggplot2)
+dir.create("plots", showWarnings = FALSE)
+p <- ggplot(df_heat, aes(x = k, y = utility, fill = freq_full)) +
+  geom_tile() +
+  scale_fill_viridis_c(option = "plasma", limits = c(0, 1), name = "P(Full map)") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "white") +
+  labs(x = "λ", y = "VOR(Full) - VOR(Partial)", title = "Cultural evolution depends heavily on the availability of social information") +
+  theme_bw()
+ggsave("plots/2tasks_heatmap_p_include_shortcut_k_utility.png", p, width = 10, height = 5, dpi = 150)
+"""
 
 # lambda_vals = collect(-0.05:0.05:1.05)
 # k_vals = [1, 2, 3, 5, 7, 9]
