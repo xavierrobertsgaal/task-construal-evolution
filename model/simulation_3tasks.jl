@@ -27,9 +27,9 @@ n_construals = length(representation_cost)
 freq_uniform = ones(n_construals) / n_construals
 mutation = uniform_mutation(n_construals, 0.05)
 n_gens = 100
-task_prob_vals = [[0.6, 0.2, 0.2], [0.7, 0.15, 0.15], [0.8, 0.1, 0.1], [0.9, 0.05, 0.05]]
+task_prob_vals = [[.6, .2, .2], [.7, .15, .15], [.8, .1, .1], [.9, .05, .05]]
 λ_vals = collect(0.0:0.05:1.0)
-σ_vals = collect(0.01:0.02:0.25)
+σ_vals = sort([collect(0.01:0.02:0.25); 0.1])
 k_vals = collect(1:10)
 num_tasks_vals = collect(1:8)
 
@@ -40,9 +40,11 @@ params = [merge(p, (; task_probs=tp)) for p in grid(
     num_tasks = num_tasks_vals,
 ) for tp in task_prob_vals]
 
+# @ FRED: RENAME df_full TO df_full_3tasks!
+
 df_full = DataFrame()
-if isfile("df_full.jld2")
-    df_full = load("df_full.jld2")["df_full"]
+if isfile("df_full_3tasks.jld2")
+    df_full = load("df_full_3tasks.jld2")["df_full"]
     params_already_run = unique(select(df_full, [:λ, :σ, :k, :num_tasks, :task_probs]))
     params_to_run = antijoin(DataFrame(params), params_already_run, on=[:λ, :σ, :k, :num_tasks, :task_probs])
     params = [ (; row...) for row in eachrow(params_to_run) ]
@@ -65,44 +67,63 @@ end
 df_fixation = select(df_full, Not(:trajectory))
 
 # serialize df_full to a JLD2 file
-jldsave("df_full.jld2"; df_full)
+jldsave("df_full_3tasks.jld2"; df_full)
 
 # save df_fixation to a .csv
-CSV.write("df_fixation.csv", df_fixation)
+CSV.write("df_fixation_3tasks.csv", df_fixation)
 
 # confirm that all trajectories do not change by more than 0.05 in the last 10 generations
 @assert all([abs(t[lastindex(t)-10] - t[lastindex(t)]) < 0.05 for t in df_full.trajectory]) "At least one trajectory did not converge"
 
 
-# Plot one trajectory from df_full with sigma = 0.01, num_tasks = 1, task_probs = [0.6, 0.2, 0.2], k = 3, lambda = 0.3
-sub_sigma = 0.01
-sub_num_tasks = 8
-sub_task_probs = [0.9, 0.05, 0.05]
-sub_k = 5
-sub_lambda = 0.1
+# Plot five trajectory from df_full with sigma = 0.1, num_tasks = 1, task_probs = [0.6, 0.2, 0.2], k = 7, as you vary lambda from 0.1 to 0.9
+sub_sigma = 0.1
+sub_num_tasks = 1
+sub_task_probs = [.6, .2, .2]
+sub_k = 7
+sub_lambda_vals = collect(0.1:0.1:0.9)
 sub_idx = (df_full.σ .== sub_sigma) .&
           (df_full.num_tasks .== sub_num_tasks) .&
-          map(t -> t == sub_task_probs, df_full.task_probs) .&
+          (map(t -> t == sub_task_probs, df_full.task_probs)) .&
           (df_full.k .== sub_k) .&
-          (df_full.λ .== sub_lambda)
+          in.(df_full.λ, Ref(sub_lambda_vals))
 
 one_traj = df_full[sub_idx, [:λ, :k, :construal, :trajectory]]
 traj_rows = [ (lambda = row.λ, k = row.k, construal = row.construal, generation = gen - 1, frequency = row.trajectory[gen]) for row in eachrow(one_traj) for gen in 1:length(row.trajectory) ]
 df_traj = DataFrame(traj_rows)
-sub_task_probs_str = join(string.(sub_task_probs), "_")
-subtitle_str = "σ = $(sub_sigma), num_tasks = $(sub_num_tasks), task_probs = [$(join(sub_task_probs, ", "))], k = $(sub_k), λ = $(sub_lambda)"
-fname = "plots/3tasks_evolution_trajectory_sigma_$(sub_sigma)_num_tasks_$(sub_num_tasks)_task_probs_$(sub_task_probs_str)_k_$(sub_k)_lambda_$(sub_lambda).png"
-@rput df_traj subtitle_str fname
+subtitle_str = "σ = $(sub_sigma), num_tasks = $(sub_num_tasks), task_probs = [$(join(sub_task_probs, ", "))], k = $(sub_k), ψ ∈ [$(first(sub_lambda_vals)), $(last(sub_lambda_vals))]"
+
+# P(include shortcut) and P(include insurance) separately, one line per λ
+df_traj_shortcut = combine(groupby(df_traj, [:lambda, :k, :generation])) do g
+    (; frequency = sum(g.frequency[in.(g.construal, Ref(["both", "shortcut_only"]))]))
+end
+df_traj_insurance = combine(groupby(df_traj, [:lambda, :k, :generation])) do g
+    (; frequency = sum(g.frequency[in.(g.construal, Ref(["both", "insurance_only"]))]))
+end
+@rput df_traj_shortcut df_traj_insurance subtitle_str
 R"""
 library(ggplot2)
-ggplot(df_traj, aes(x = generation, y = frequency, color = construal)) +
+dir.create("plots", showWarnings = FALSE)
+p_shortcut <- ggplot(df_traj_shortcut, aes(x = generation, y = frequency, color = as.factor(lambda))) +
   geom_line(linewidth = 0.8) +
-  labs(x = "Generation", y = "Population proportion", title = "Evolution trajectory", subtitle = subtitle_str) +
+  labs(x = "Generation", y = "P(Include shortcut) in population", title = "P(Include shortcut) as ψ varies", subtitle = subtitle_str) +
   coord_cartesian(xlim = c(0, 25)) +
-  scale_color_manual(values = c("both" = "#E41A1C", "shortcut_only" = "#377EB8", "insurance_only" = "#4DAF4A", "neither" = "#984EA3"), name = "Construal") +
+  scale_color_viridis_d(option = "plasma", name = "ψ") +
   theme_bw()
-ggsave(fname, width = 6, height = 4, dpi = 150)
+ggsave("plots/3tasks_evolution_p_shortcut_vary_lambda.png", p_shortcut, width = 6, height = 4, dpi = 150)
+
+p_insurance <- ggplot(df_traj_insurance, aes(x = generation, y = frequency, color = as.factor(lambda))) +
+  geom_line(linewidth = 0.8) +
+  labs(x = "Generation", y = "P(Include insurance) in population", title = "P(Include insurance) as ψ varies", subtitle = subtitle_str) +
+  coord_cartesian(xlim = c(0, 25)) +
+  scale_color_viridis_d(option = "plasma", name = "ψ") +
+  theme_bw()
+ggsave("plots/3tasks_evolution_p_insurance_vary_lambda.png", p_insurance, width = 6, height = 4, dpi = 150)
 """
+
+# Now one for p(include shortcut)
+
+
 
 # # Evolution trajectory from df_full: subset then unnest trajectory
 # sub_traj = df_full[

@@ -102,6 +102,27 @@ ggplot(df_plot, aes(x = generation, y = frequency, color = as.factor(lambda))) +
 ggsave(paste0("plots/2tasks_evolution_trajectory_task_prob_g2_", task_prob[2], "_k_", k, "_vary_lambda.png"), width = 6, height = 4, dpi = 150)
 """
 
+
+# %% --------
+
+# Heatmap: p(include shortcut) vs. lambda and rare_task_prob
+df_heat = filter(row -> row.construal == "full", df_fixation)
+df_heat = select(df_heat, :λ, :task_probs, :freq_end)
+df_heat.freq_full = df_heat.freq_end
+df_heat.rare_task_prob = getindex.(df_heat.task_probs, 2)
+df_heat.lambda = df_heat.λ
+df_heat = select(df_heat, :lambda, :rare_task_prob, :freq_full)
+@rput df_heat
+R"""
+library(ggplot2)
+p <- ggplot(df_heat, aes(x = lambda, y = as.factor(rare_task_prob), fill = freq_full)) +
+  geom_tile() +
+  scale_fill_gradient(low = "white", high = "red", limits = c(0, 1), name = "P(Include shortcut)") +
+  labs(x = "ψ", y = "Probability of rare task", title = "P(Include shortcut) at equilibrium") +
+  theme_bw()
+ggsave("plots/2tasks_heatmap_p_shortcut_lambda_rare_prob.png", p, width = 6, height = 4, dpi = 150)
+"""
+
 # %% --------
 
 # Heatmap: p(include shortcut) vs k and utility (num_tasks * rare task prob - lambda)
