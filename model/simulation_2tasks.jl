@@ -29,7 +29,7 @@ const freq_uniform = ones(n_construals) / n_construals
 # %% --------
 
 params = grid(
-    σ = 0.01,
+    σ = 0.1,
     task_probs = [[0.8, 0.2], [0.9, 0.1]],
     num_tasks = 1,
     λ = collect(0.0:0.05:1.05),
