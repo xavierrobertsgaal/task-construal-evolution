@@ -31,5 +31,5 @@ ggplot(df_long, aes(x = k, y = probability, color = construal)) +
   geom_line(linewidth = 1) +
   labs(x = "k", y = "probability", title = "Selection Probabilities (2 tasks)") +
   theme_bw()
-ggsave("plots/selection_probabilities_sanity_check.png", width = 8, height = 6, dpi = 150)
+ggsave("plots/selection_probabilities_sanity_check.png", width = 6, height = 4.5, dpi = 150)
 """

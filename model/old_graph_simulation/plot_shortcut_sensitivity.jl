@@ -129,7 +129,7 @@ function plot_shortcut_sensitivity(data::AbstractVector;
     
     # Save plot
     dir.create(dirname($output_file), showWarnings = FALSE, recursive = TRUE)
-    ggsave($output_file, p, width = 10, height = 6, dpi = 150, bg = "white")
+    ggsave($output_file, p, width = 7.5, height = 4.5, dpi = 150, bg = "white")
     cat(sprintf("  → %s\n", $output_file))
     
     invisible(NULL)
@@ -193,7 +193,7 @@ function plot_full_construal_sensitivity(data::AbstractVector;
             text = element_text(family = "sans")
         )
     dir.create(dirname($output_file), showWarnings = FALSE, recursive = TRUE)
-    ggsave($output_file, p, width = 10, height = 6, dpi = 150, bg = "white")
+    ggsave($output_file, p, width = 7.5, height = 4.5, dpi = 150, bg = "white")
     cat(sprintf("  → %s\n", $output_file))
     invisible(NULL)
     """

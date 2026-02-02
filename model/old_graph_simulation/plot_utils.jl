@@ -77,7 +77,7 @@ function create_plots(data; config::AbstractSimulationConfig)
                 plot.title = element_text(face = "bold", hjust = 0, family = "serif"),
                 text = element_text(family = "sans")
             )
-        ggsave("plots/selection_evolution.png", p1, width=max(8, ncol_val * 3.5), height=6, dpi=150)
+        ggsave("plots/selection_evolution.png", p1, width=max(6, ncol_val * 2.625), height=4.5, dpi=150)
     }
     
     # Model comparison (forward planners only, if both models exist)
@@ -103,7 +103,7 @@ function create_plots(data; config::AbstractSimulationConfig)
                 plot.title = element_text(face = "bold", hjust = 0, family = "serif"),
                 text = element_text(family = "sans")
             )
-        ggsave("plots/model_comparison.png", p2, width=max(6, ncol_val * 4), height=4, dpi=150)
+        ggsave("plots/model_comparison.png", p2, width=max(4.5, ncol_val * 3), height=3, dpi=150)
     } else if (nrow(df_comparison) > 0) {
         # Only one model available, skip comparison plot
         cat("Skipping model comparison (only one model available)\n")
@@ -520,7 +520,7 @@ function create_edge_trajectory_plot()
         text = element_text(family = "sans")
       )
     
-    ggsave("plots/edge_trajectories.png", p, width = 16, height = 8, dpi = 150)
+    ggsave("plots/edge_trajectories.png", p, width = 12, height = 6, dpi = 150)
     cat("  → plots/edge_trajectories.png\n")
     cat("✓ Edge trajectory plot complete!\n")
     invisible(NULL)
@@ -729,7 +729,7 @@ function plot_simplified_graph(results, main_path_mask::BitVector, shortcut_mask
     # Save plot
     dir.create(output_dir, showWarnings = FALSE, recursive = TRUE)
     filename <- sprintf("%s/%s_%s_gen%d.png", output_dir, model_name, planner_name_str, gen)
-    ggsave(filename, p, width = 8, height = 6, dpi = 150, bg = "white")
+    ggsave(filename, p, width = 6, height = 4.5, dpi = 150, bg = "white")
     cat(sprintf("  → %s\n", filename))
     
     invisible(NULL)

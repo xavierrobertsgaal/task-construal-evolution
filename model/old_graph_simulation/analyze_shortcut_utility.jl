@@ -294,7 +294,7 @@ function plot_results(results; save_path="model/plots/shortcut_utility.png")
              color="N Goal Nodes",
              linetype="Method") +
         theme_minimal()
-    ggsave(save_path, width=10, height=6)
+    ggsave(save_path, width=7.5, height=4.5)
     """
 end
 

@@ -15,10 +15,17 @@ end
 # Selection is "best of k" over (construal, task) draws. Full beats partial only on the rare task (task 2): fitness (full, task2) = -1-c > -2 = (partial, *). That outcome has prob ≈ freq_full * 0.2 (only 10% when freq is uniform). So with small k we rarely see it; the max in the sample is usually -2 (partial), so partial is selected more often until k is large enough that at least one (full, task2) draw is likely. Hence full can have higher expected fitness (c < 0.2) but still lose at equilibrium when k < 7.
 
 # %% -------- Model parameters
+
+RUN_ID = "disadvantage" # used in all output filenames
+const LABEL_TERM = RUN_ID == "disadvantage" ? "Backup" : "Shortcut"
+
 const CONSTRUAL_NAMES_2 = ["full", "partial"]
-const action_utility = [
-    -2.0 -1.0
-    -2.0 -2.0
+action_utility = RUN_ID == "disadvantage" ? [
+    -2.0 -2.0 # full map when you are disadvantaged
+    -2.0 -3.0 # partial map when you are disadvantaged
+] : [
+    -2.0 -1.0 # full map
+    -2.0 -2.0 # partial map
 ]
 const representation_cost = [1.0, 0.0]
 const n_gens = 100
@@ -36,29 +43,43 @@ params = grid(
     k = collect(1:10)
 )
 
-df_full = dataframe(params, parallel=true) do param
-    m_pt = ConstrualTaskModel(;
-        task_prob=param.task_probs,
-        num_tasks=param.num_tasks,
-        action_utility=action_utility,
-        representation_cost=representation_cost,
-        λ=param.λ,
-        k=float(param.k),
-        max_type=:poisson,
-        σ_fitness=param.σ,
-        mutation=mutation,
-        n_generations=n_gens,
-    )
-    traj_pt = evolve(m_pt, freq_uniform)
-    map(1:n_construals) do i
-        (; construal = CONSTRUAL_NAMES_2[i], trajectory = traj_pt[i, :], freq_end = traj_pt[i, end], dominant = (maximum(traj_pt[:, end]) - minimum(traj_pt[:, end]) <= 0.05) ? "none_dominate" : CONSTRUAL_NAMES_2[argmin(traj_pt[:, end])])
-    end
+data_prefix = "df_full_2tasks_$(RUN_ID)"
+df_full = DataFrame()
+if isfile("$(data_prefix).jld2")
+    df_full = load("$(data_prefix).jld2")["df_full"]
+    params_already_run = unique(select(df_full, [:σ, :task_probs, :num_tasks, :λ, :k]))
+    params_to_run = antijoin(DataFrame(params), params_already_run, on=[:σ, :task_probs, :num_tasks, :λ, :k])
+    params = [ (; row...) for row in eachrow(params_to_run) ]
 end
-df_fixation = select(df_full,Not(:trajectory))
+
+println("Running $(length(params)) simulations")
+
+if !isempty(params)
+    df_new = dataframe(params, parallel=true) do param
+        m_pt = ConstrualTaskModel(;
+            task_prob=param.task_probs,
+            num_tasks=param.num_tasks,
+            action_utility=action_utility,
+            representation_cost=representation_cost,
+            λ=param.λ,
+            k=float(param.k),
+            max_type=:poisson,
+            σ_fitness=param.σ,
+            mutation=mutation,
+            n_generations=n_gens,
+        )
+        traj_pt = evolve(m_pt, freq_uniform)
+        map(1:n_construals) do i
+            (; construal = CONSTRUAL_NAMES_2[i], trajectory = traj_pt[i, :], freq_end = traj_pt[i, end], dominant = (maximum(traj_pt[:, end]) - minimum(traj_pt[:, end]) <= 0.05) ? "none_dominate" : CONSTRUAL_NAMES_2[argmin(traj_pt[:, end])])
+        end
+    end
+    df_full = nrow(df_full) > 0 ? vcat(df_full, df_new) : df_new
+end
+df_fixation = select(df_full, Not(:trajectory))
 
 # save the dataframe to a JLD2 file and the fixation dataframe to a .csv
-jldsave("df_full_2tasks.jld2"; df_full)
-CSV.write("df_fixation_2tasks.csv", df_fixation)
+jldsave("$(data_prefix).jld2"; df_full)
+CSV.write("df_fixation_2tasks_$(RUN_ID).csv", df_fixation)
 
 # %% --------
 
@@ -69,16 +90,17 @@ k = 7
 sub = filter(row -> row.λ == lambda && row.k == k, df_full)
 df_plot = DataFrame([(lambda = row.λ, k = row.k, task2_prob = row.task_probs[2], generation = gen - 1, frequency = row.trajectory[gen]) 
     for row in eachrow(sub) if row.construal == "full" for gen in 1:length(row.trajectory)])
-@rput df_plot lambda k
+label_term = LABEL_TERM
+@rput df_plot lambda k RUN_ID label_term
 R"""
 library(ggplot2)
 ggplot(df_plot, aes(x = generation, y = frequency, color = as.factor(task2_prob))) +
   geom_line(linewidth = 0.8) +
-  labs(x = "Generation", y = "P(Include shortcut) in population", title = "As the rare task grows rarer, evolution disfavors the shortcut", subtitle = paste0("ψ = ", lambda, ", λ = ", k)) +
+  labs(x = "Generation", y = paste0("P(Include ", label_term, ") in population"), title = paste0(label_term, ": Equilibrium as ψ varies")) +
   coord_cartesian(xlim = c(0, 100)) +
   scale_color_viridis_d(option = "plasma", name = "Probability of rare task") +
   theme_bw()
-ggsave(paste0("plots/2tasks_evolution_trajectory_lambda_",lambda,"_k_",k,"_vary_task_prob.png"), width = 6, height = 4, dpi = 150)
+ggsave(paste0("plots/2tasks_evolution_trajectory_lambda_",lambda,"_k_",k,"_vary_task_prob_", RUN_ID, ".png"), width = 4.5, height = 3, dpi = 150)
 """
 
 # %% --------
@@ -90,16 +112,16 @@ task_prob = [0.8, 0.2]
 sub = filter(row -> row.k == k && row.task_probs == task_prob && row.λ in lambda_vals, df_full)
 df_plot = DataFrame([(lambda = row.λ, k = row.k, task2_prob = row.task_probs[2], generation = gen - 1, frequency = row.trajectory[gen])
     for row in eachrow(sub) if row.construal == "full" for gen in 1:length(row.trajectory)])
-@rput df_plot k task_prob lambda_vals
+@rput df_plot k task_prob lambda_vals RUN_ID label_term
 R"""
 library(ggplot2)
 ggplot(df_plot, aes(x = generation, y = frequency, color = as.factor(lambda))) +
   geom_line(linewidth = 0.8) +
-  labs(x = "Generation", y = "P(Include shortcut) in population", title = "Increasing computational cost favors the partial map", subtitle = bquote(P(g[2]) == .(task_prob[2]) ~ "," ~ k == .(k))) +
+  labs(x = "Generation", y = paste0("P(Include ", label_term, ") in population"), title = paste0(label_term, " favoring as computational cost varies")) +
   coord_cartesian(xlim = c(0, 100)) +
   scale_color_viridis_d(option = "plasma", name = "ψ") +
   theme_bw()
-ggsave(paste0("plots/2tasks_evolution_trajectory_task_prob_g2_", task_prob[2], "_k_", k, "_vary_lambda.png"), width = 6, height = 4, dpi = 150)
+ggsave(paste0("plots/2tasks_evolution_trajectory_task_prob_g2_", task_prob[2], "_k_", k, "_vary_lambda_", RUN_ID, ".png"), width = 4.5, height = 3, dpi = 150)
 """
 
 
@@ -112,15 +134,15 @@ df_heat.freq_full = df_heat.freq_end
 df_heat.rare_task_prob = getindex.(df_heat.task_probs, 2)
 df_heat.lambda = df_heat.λ
 df_heat = select(df_heat, :lambda, :rare_task_prob, :freq_full)
-@rput df_heat
+@rput df_heat RUN_ID label_term
 R"""
 library(ggplot2)
 p <- ggplot(df_heat, aes(x = lambda, y = as.factor(rare_task_prob), fill = freq_full)) +
   geom_tile() +
-  scale_fill_gradient(low = "white", high = "red", limits = c(0, 1), name = "P(Include shortcut)") +
-  labs(x = "ψ", y = "Probability of rare task", title = "P(Include shortcut) at equilibrium") +
+  scale_fill_gradient(low = "white", high = "red", limits = c(0, 1), name = paste0("P(Include ", label_term, ")")) +
+  labs(x = "ψ", y = "Probability of rare task", title = paste0("P(Include ", label_term, ") at equilibrium")) +
   theme_bw()
-ggsave("plots/2tasks_heatmap_p_shortcut_lambda_rare_prob.png", p, width = 6, height = 4, dpi = 150)
+ggsave(paste0("plots/2tasks_heatmap_p_shortcut_lambda_rare_prob_", RUN_ID, ".png"), p, width = 4.5, height = 3, dpi = 150)
 """
 
 # %% --------
@@ -131,7 +153,7 @@ df_heat = select(df_heat, :λ, :k, :num_tasks, :task_probs, :freq_end)
 df_heat.freq_full = df_heat.freq_end
 df_heat.utility = getindex.(df_heat.task_probs, 2) .* df_heat.num_tasks .- df_heat.λ
 df_heat = select(df_heat, Not(:freq_end))
-@rput df_heat
+@rput df_heat RUN_ID
 R"""
 library(ggplot2)
 dir.create("plots", showWarnings = FALSE)
@@ -139,9 +161,9 @@ p <- ggplot(df_heat, aes(x = k, y = utility, fill = freq_full)) +
   geom_tile() +
   scale_fill_viridis_c(option = "plasma", limits = c(0, 1), name = "P(Full map)") +
   geom_hline(yintercept = 0, linetype = "dashed", color = "white") +
-  labs(x = "λ", y = "VOR(Full) - VOR(Partial)", title = "Cultural evolution depends heavily on the availability of social information") +
+  labs(x = "λ", y = "VOR(Full) - VOR(Partial)", title = "Social interaction determines the evolutionary equilibrium") +
   theme_bw()
-ggsave("plots/2tasks_heatmap_p_include_shortcut_k_utility.png", p, width = 10, height = 5, dpi = 150)
+ggsave(paste0("plots/2tasks_heatmap_p_include_shortcut_k_utility_", RUN_ID, ".png"), p, width = 7.5, height = 3.75, dpi = 150)
 """
 
 # lambda_vals = collect(-0.05:0.05:1.05)
