@@ -30,7 +30,7 @@ const freq_uniform = ones(n_construals) / n_construals
 
 params = grid(
     σ = 0.1,
-    task_probs = [[0.8, 0.2], [0.9, 0.1]],
+    task_probs = [[0.6, 0.4], [0.7, 0.3], [0.8, 0.2], [0.9, 0.1], [0.95, 0.05]],
     num_tasks = 1,
     λ = collect(0.0:0.05:1.05),
     k = collect(1:10)
@@ -62,46 +62,42 @@ CSV.write("df_fixation_2tasks.csv", df_fixation)
 
 # %% --------
 
-# Prepare parameters for R plotting - look at two values of task_probs for the same lambda and k
+# Prepare parameters for R plotting - look at five values of task_probs for the same lambda and k, only plot the p(include shortcut)
 
 lambda = 0.5
 k = 7
 sub = filter(row -> row.λ == lambda && row.k == k, df_full)
-df_plot = DataFrame([(lambda = row.λ, k = row.k, construal = row.construal, task2_prob = row.task_probs[2], generation = gen - 1, frequency = row.trajectory[gen]) for row in eachrow(sub) for gen in 1:length(row.trajectory)])
+df_plot = DataFrame([(lambda = row.λ, k = row.k, task2_prob = row.task_probs[2], generation = gen - 1, frequency = row.trajectory[gen]) 
+    for row in eachrow(sub) if row.construal == "full" for gen in 1:length(row.trajectory)])
 @rput df_plot lambda k
 R"""
 library(ggplot2)
-ggplot(df_plot, aes(x = generation, y = frequency, color = construal, linewidth = as.factor(task2_prob))) +
+ggplot(df_plot, aes(x = generation, y = frequency, color = as.factor(task2_prob))) +
   geom_line(linewidth = 0.8) +
-  labs(x = "Generation", y = "Population proportion", title = "As the rare task grows rarer, the partial map is favored more", subtitle = paste0("ψ = ", lambda, ", λ = ", k)) +
+  labs(x = "Generation", y = "P(Include shortcut) in population", title = "As the rare task grows rarer, evolution disfavors the shortcut", subtitle = paste0("ψ = ", lambda, ", λ = ", k)) +
   coord_cartesian(xlim = c(0, 100)) +
-  scale_color_manual(values = c("full" = "#F8766D", "partial" = "#00BFC4"), name = "Map type", labels = c("full" = "Full map", "partial" = "Partial map")) +
-  scale_linetype_manual(values = c("0.2" = "solid", "0.1" = "dotdash"), name = "Probability of rare task") +
+  scale_color_viridis_d(option = "plasma", name = "Probability of rare task") +
   theme_bw()
 ggsave(paste0("plots/2tasks_evolution_trajectory_lambda_",lambda,"_k_",k,"_vary_task_prob.png"), width = 6, height = 4, dpi = 150)
 """
 
 # %% --------
 
-# Now look at two values of lambda for the same k and task_prob
-
-lambda1 = 0.3
-lambda2 = 1.0
+# Now look at five values of lambda for the same k and task_prob; only plot p(include shortcut)
+lambda_vals = [0.1, 0.3, 0.5, 0.7, 0.9]
 k = 7
 task_prob = [0.8, 0.2]
-sub = filter(row -> row.k == k && row.task_probs == task_prob && row.λ in (lambda1, lambda2), df_full)
-df_plot = DataFrame([(lambda = row.λ, k = row.k, construal = row.construal, generation = gen - 1, frequency = row.trajectory[gen])
-    for row in eachrow(sub) for gen in 1:length(row.trajectory)])
-df_plot.linewidth_val = ifelse.(df_plot.lambda .== lambda1, 0.4, 1.0)
-@rput df_plot k lambda1 lambda2 task_prob
+sub = filter(row -> row.k == k && row.task_probs == task_prob && row.λ in lambda_vals, df_full)
+df_plot = DataFrame([(lambda = row.λ, k = row.k, task2_prob = row.task_probs[2], generation = gen - 1, frequency = row.trajectory[gen])
+    for row in eachrow(sub) if row.construal == "full" for gen in 1:length(row.trajectory)])
+@rput df_plot k task_prob lambda_vals
 R"""
 library(ggplot2)
-ggplot(df_plot, aes(x = generation, y = frequency, color = construal, linewidth = factor(linewidth_val))) +
-  geom_line() +
-  labs(x = "Generation", y = "Population proportion", title = "Increasing computational cost favors the partial map", subtitle = bquote(P(g[2]) == .(task_prob[2]) ~ "," ~ lambda == .(k))) +
+ggplot(df_plot, aes(x = generation, y = frequency, color = as.factor(lambda))) +
+  geom_line(linewidth = 0.8) +
+  labs(x = "Generation", y = "P(Include shortcut) in population", title = "Increasing computational cost favors the partial map", subtitle = bquote(P(g[2]) == .(task_prob[2]) ~ "," ~ k == .(k))) +
   coord_cartesian(xlim = c(0, 100)) +
-  scale_color_manual(values = c("full" = "#F8766D", "partial" = "#00BFC4"), name = "Map type", labels = c("full" = "Full map", "partial" = "Partial map")) +
-  scale_linewidth_manual(values = c("0.4" = 0.4, "1" = 1.0), name = "ψ") +
+  scale_color_viridis_d(option = "plasma", name = "ψ") +
   theme_bw()
 ggsave(paste0("plots/2tasks_evolution_trajectory_task_prob_g2_", task_prob[2], "_k_", k, "_vary_lambda.png"), width = 6, height = 4, dpi = 150)
 """
