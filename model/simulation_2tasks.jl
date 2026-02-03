@@ -16,7 +16,7 @@ end
 
 # %% -------- Model parameters
 
-RUN_ID = "disadvantage" # used in all output filenames
+RUN_ID = "advantage" # used in all output filenames
 const LABEL_TERM = RUN_ID == "disadvantage" ? "Backup" : "Shortcut"
 
 const CONSTRUAL_NAMES_2 = ["full", "partial"]
@@ -96,9 +96,9 @@ R"""
 library(ggplot2)
 ggplot(df_plot, aes(x = generation, y = frequency, color = as.factor(task2_prob))) +
   geom_line(linewidth = 0.8) +
-  labs(x = "Generation", y = paste0("P(Include ", label_term, ") in population"), title = paste0(label_term, ": Equilibrium as ψ varies")) +
+  labs(x = "Generation", y = paste0("P(Include ", label_term, ") in population"), title = paste0(label_term, ": Equilibrium as P(a) varies")) +
   coord_cartesian(xlim = c(0, 100)) +
-  scale_color_viridis_d(option = "plasma", name = "Probability of rare task") +
+  scale_color_viridis_d(option = "plasma", name = "P(a)") +
   theme_bw()
 ggsave(paste0("plots/2tasks_evolution_trajectory_lambda_",lambda,"_k_",k,"_vary_task_prob_", RUN_ID, ".png"), width = 4.5, height = 3, dpi = 150)
 """
@@ -117,7 +117,7 @@ R"""
 library(ggplot2)
 ggplot(df_plot, aes(x = generation, y = frequency, color = as.factor(lambda))) +
   geom_line(linewidth = 0.8) +
-  labs(x = "Generation", y = paste0("P(Include ", label_term, ") in population"), title = paste0(label_term, " favoring as computational cost varies")) +
+  labs(x = "Generation", y = paste0("P(Include ", label_term, ") in population"), title = paste0(label_term, ": Equilibrium as ψ varies")) +
   coord_cartesian(xlim = c(0, 100)) +
   scale_color_viridis_d(option = "plasma", name = "ψ") +
   theme_bw()
@@ -140,7 +140,7 @@ library(ggplot2)
 p <- ggplot(df_heat, aes(x = lambda, y = as.factor(rare_task_prob), fill = freq_full)) +
   geom_tile() +
   scale_fill_gradient(low = "white", high = "red", limits = c(0, 1), name = paste0("P(Include ", label_term, ")")) +
-  labs(x = "ψ", y = "Probability of rare task", title = paste0("P(Include ", label_term, ") at equilibrium")) +
+  labs(x = "ψ", y = "P(a)", title = paste0("P(Include ", label_term, ") at equilibrium")) +
   theme_bw()
 ggsave(paste0("plots/2tasks_heatmap_p_shortcut_lambda_rare_prob_", RUN_ID, ".png"), p, width = 4.5, height = 3, dpi = 150)
 """
@@ -153,15 +153,15 @@ df_heat = select(df_heat, :λ, :k, :num_tasks, :task_probs, :freq_end)
 df_heat.freq_full = df_heat.freq_end
 df_heat.utility = getindex.(df_heat.task_probs, 2) .* df_heat.num_tasks .- df_heat.λ
 df_heat = select(df_heat, Not(:freq_end))
-@rput df_heat RUN_ID
+@rput df_heat RUN_ID label_term
 R"""
 library(ggplot2)
 dir.create("plots", showWarnings = FALSE)
 p <- ggplot(df_heat, aes(x = k, y = utility, fill = freq_full)) +
   geom_tile() +
-  scale_fill_viridis_c(option = "plasma", limits = c(0, 1), name = "P(Full map)") +
+  scale_fill_viridis_c(option = "plasma", limits = c(0, 1), name = paste0("P(Include ", label_term, ")")) +
   geom_hline(yintercept = 0, linetype = "dashed", color = "white") +
-  labs(x = "λ", y = "VOR(Full) - VOR(Partial)", title = "Social interaction determines the evolutionary equilibrium") +
+  labs(x = "λ", y = paste0("VOR(", label_term, ") - VOR(No ", label_term, ")"), title = paste0("P(Include ", label_term, ") at equilibrium")) +
   theme_bw()
 ggsave(paste0("plots/2tasks_heatmap_p_include_shortcut_k_utility_", RUN_ID, ".png"), p, width = 7.5, height = 3.75, dpi = 150)
 """
