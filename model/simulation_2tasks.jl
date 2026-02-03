@@ -16,7 +16,7 @@ end
 
 # %% -------- Model parameters
 
-RUN_ID = "advantage" # used in all output filenames
+RUN_ID = "disadvantage" # used in all output filenames
 const LABEL_TERM = RUN_ID == "disadvantage" ? "Backup" : "Shortcut"
 
 const CONSTRUAL_NAMES_2 = ["full", "partial"]
@@ -37,7 +37,7 @@ const freq_uniform = ones(n_construals) / n_construals
 
 params = grid(
     σ = 0.1,
-    task_probs = [[0.6, 0.4], [0.7, 0.3], [0.8, 0.2], [0.9, 0.1], [0.95, 0.05]],
+    task_probs = [[0.05, 0.95], [0.1, 0.9], [0.2, 0.8], [0.3, 0.7], [0.4, 0.6], [0.5, 0.5], [0.6, 0.4], [0.7, 0.3], [0.8, 0.2], [0.9, 0.1], [0.95, 0.05]],
     num_tasks = 1,
     λ = collect(0.0:0.05:1.05),
     k = collect(1:10)
@@ -108,7 +108,7 @@ ggsave(paste0("plots/2tasks_evolution_trajectory_lambda_",lambda,"_k_",k,"_vary_
 # Now look at five values of lambda for the same k and task_prob; only plot p(include shortcut)
 lambda_vals = [0.1, 0.3, 0.5, 0.7, 0.9]
 k = 7
-task_prob = [0.8, 0.2]
+task_prob = [0.1, 0.9]
 sub = filter(row -> row.k == k && row.task_probs == task_prob && row.λ in lambda_vals, df_full)
 df_plot = DataFrame([(lambda = row.λ, k = row.k, task2_prob = row.task_probs[2], generation = gen - 1, frequency = row.trajectory[gen])
     for row in eachrow(sub) if row.construal == "full" for gen in 1:length(row.trajectory)])
