@@ -15,9 +15,9 @@ end
 
 # %% -------- Model parameters
 
-RUN_ID = "advantage" # used in all output filenames
+RUN_ID = "disadvantage" # used in all output filenames
 const LABEL_TERM = RUN_ID == "disadvantage" ? "Backup" : "Shortcut"
-const P_TASK_LABEL = RUN_ID == "advantage" ? "Pr(swimmer)" : "Pr(acrophobe)"
+const P_TASK_LABEL = RUN_ID == "advantage" ? "Pr(swimmer)" : "Pr(afraid of heights)"
 
 const CONSTRUAL_NAMES_2 = ["full", "partial"]
 action_utility = RUN_ID == "disadvantage" ? [
@@ -85,7 +85,7 @@ df_fixation = select(df_full, Not(:trajectory))
 # Prepare parameters for R plotting - look at five values of task_probs for the same lambda and k, only plot the p(include shortcut)
 
 lambda = 0.5
-k = 7
+k = 4
 task_prob_vals = [0.1, 0.3, 0.5, 0.7, 0.9]
 sub = filter(row -> row.λ == lambda && row.k == k && row.task_probs[2] in task_prob_vals, df_full)
 df_plot = DataFrame([(lambda = row.λ, k = row.k, task2_prob = row.task_probs[2], generation = gen - 1, frequency = row.trajectory[gen]) 
@@ -101,14 +101,14 @@ ggplot(df_plot, aes(x = generation, y = frequency, color = as.factor(task2_prob)
   coord_cartesian(xlim = c(0, 15)) +
   scale_color_viridis_d(option = "cividis", name = p_task_label) +
   theme_bw()
-ggsave(paste0("plots/2tasks_evolution_trajectory_lambda_",lambda,"_k_",k,"_vary_task_prob_", RUN_ID, ".png"), width = 4.5, height = 3, dpi = 150)
+ggsave(paste0("plots/2tasks_evolution_trajectory_lambda_",lambda,"_k_",k,"_vary_task_prob_", RUN_ID, ".png"), width = 4.5, height = 3, dpi = 300)
 """
 
 # %% --------
 
 # Now look at five values of lambda for the same k and task_prob; only plot p(include shortcut)
 lambda_vals = [0.1, 0.3, 0.5, 0.7, 0.9]
-k = 7
+k = 4
 task_prob = RUN_ID == "advantage" ? [0.8, 0.2] : [0.1, 0.9]
 sub = filter(row -> row.k == k && row.task_probs == task_prob && row.λ in lambda_vals, df_full)
 df_plot = DataFrame([(lambda = row.λ, k = row.k, task2_prob = row.task_probs[2], generation = gen - 1, frequency = row.trajectory[gen])
@@ -118,38 +118,39 @@ R"""
 library(ggplot2)
 ggplot(df_plot, aes(x = generation, y = frequency, color = as.factor(lambda))) +
   geom_line(linewidth = 0.8) +
-  labs(x = "Generation", y = paste0("Pr(Include ", label_term, ") in population"), title = paste0(label_term, ": Equilibrium as ψ varies")) +
+  labs(x = "Generation", y = paste0("Pr(Include ", label_term, ") in population"), title = paste0(label_term, ": Equilibrium as cognitive cost varies")) +
   coord_cartesian(xlim = c(0, 15)) +
-  scale_color_viridis_d(option = "cividis", name = "ψ") +
+  scale_color_viridis_d(option = "cividis", name = "Cognitive cost") +
   theme_bw()
-ggsave(paste0("plots/2tasks_evolution_trajectory_task_prob_g2_", task_prob[2], "_k_", k, "_vary_lambda_", RUN_ID, ".png"), width = 4.5, height = 3, dpi = 150)
+ggsave(paste0("plots/2tasks_evolution_trajectory_task_prob_g2_", task_prob[2], "_k_", k, "_vary_lambda_", RUN_ID, ".png"), width = 4.5, height = 3, dpi = 300)
 """
 
 
 # %% --------
 
 fill_high = RUN_ID == "disadvantage" ? "#31A354" : "red"
+abline_color = RUN_ID == "disadvantage" ? "black" : "black"
 
-# Heatmap: p(include shortcut) vs. lambda and rare_task_prob
+# Heatmap: p(include shortcut) vs. lambda and rare_task_prob (aggregate over k)
 df_heat = filter(row -> row.construal == "full", df_fixation)
 df_heat = select(df_heat, :λ, :task_probs, :freq_end)
 df_heat.freq_full = df_heat.freq_end
 df_heat.rare_task_prob = getindex.(df_heat.task_probs, 2)
 df_heat.lambda = df_heat.λ
-df_heat = select(df_heat, :lambda, :rare_task_prob, :freq_full)
+df_heat = combine(groupby(select(df_heat, :lambda, :rare_task_prob, :freq_full), [:lambda, :rare_task_prob]), :freq_full => mean => :freq_full)
 p_task_label = P_TASK_LABEL
-@rput df_heat RUN_ID label_term fill_high p_task_label
+@rput df_heat RUN_ID label_term fill_high p_task_label abline_color
 R"""
 library(ggplot2)
 p <- ggplot(df_heat, aes(x = lambda, y = rare_task_prob, fill = freq_full)) +
   geom_tile() +
-  geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "white") +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = abline_color) +
   scale_fill_gradient(low = "white", high = fill_high, limits = c(0, 1), name = paste0("Pr(Include ", label_term, ")")) +
   scale_y_continuous(limits = c(0, 1), breaks = c(0, 0.25, 0.5, 0.75, 1)) +
   scale_x_continuous(limits = c(0, 1), breaks = seq(0.0, 1.0, by = 0.25)) +
-  labs(x = "ψ", y = p_task_label, title = paste0("Pr(Include ", label_term, ") at equilibrium")) +
+  labs(x = "Cognitive cost", y = p_task_label, title = paste0("Pr(Include ", label_term, ") at equilibrium")) +
   theme_bw()
-ggsave(paste0("plots/2tasks_heatmap_p_shortcut_lambda_rare_prob_", RUN_ID, ".png"), p, width = 4.5, height = 3, dpi = 150)
+ggsave(paste0("plots/2tasks_heatmap_p_shortcut_lambda_rare_prob_", RUN_ID, ".png"), p, width = 4.5, height = 3, dpi = 300)
 """
 
 # %% --------
@@ -170,14 +171,14 @@ ggsave(paste0("plots/2tasks_heatmap_p_shortcut_lambda_rare_prob_", RUN_ID, ".png
 # dir.create("plots", showWarnings = FALSE)
 # p <- ggplot(df_heat, aes(x = k, y = vor_differential, fill = freq_full)) +
 #   geom_tile() +
-#   facet_wrap(~ lambda, labeller = labeller(lambda = function(x) paste0("ψ = ", x))) +
+#   facet_wrap(~ lambda, labeller = labeller(lambda = function(x) paste0("Cognitive cost = ", x))) +
 #   scale_fill_gradient(low = "white", high = fill_high, limits = c(0, 1), name = paste0("Pr(Include ", label_term, ")")) +
 #   geom_hline(yintercept = 0, linetype = "dashed", color = "white") +
-#   labs(x = "λ", y = paste0("VOR(", label_term, ") - VOR(No ", label_term, ")"),
-#        title = paste0("Pr(Include ", label_term, ") at equilibrium (by ψ)")) +
+#   labs(x = "Social interaction rate", y = paste0("VOR(", label_term, ") - VOR(No ", label_term, ")"),
+#        title = paste0("Pr(Include ", label_term, ") at equilibrium (by cognitive cost)")) +
 #   scale_x_continuous(breaks = seq(1, 10, by = 1)) +
 #   theme_bw()
-# ggsave(paste0("plots/2tasks_heatmap_p_include_shortcut_k_utility_", RUN_ID, ".png"), p, width = 10, height = 6, dpi = 150)
+# ggsave(paste0("plots/2tasks_heatmap_p_include_shortcut_k_utility_", RUN_ID, ".png"), p, width = 10, height = 6, dpi = 300)
 # """
 
 # Heatmap: task_prob fixed at 0.5. So VOR diff varies as a function of lambda
@@ -186,18 +187,18 @@ df_heat_taskprob = select(df_heat_taskprob, :k, :λ, :freq_end)
 df_heat_taskprob.freq_full = df_heat_taskprob.freq_end
 df_heat_taskprob.vor_differential = 0.5 .- df_heat_taskprob.λ
 df_heat_taskprob = select(df_heat_taskprob, :k, :vor_differential, :freq_full)
-@rput df_heat_taskprob RUN_ID label_term fill_high
+@rput df_heat_taskprob RUN_ID label_term fill_high abline_color
 R"""
-p05 <- ggplot(df_heat_05, aes(x = k, y = vor_differential, fill = freq_full)) +
+p05 <- ggplot(df_heat_taskprob, aes(x = k, y = vor_differential, fill = freq_full)) +
   geom_tile() +
   scale_fill_gradient(low = "white", high = fill_high, limits = c(0, 1), name = paste0("Pr(Include ", label_term, ")")) +
   scale_y_continuous(limits = c(-0.5, 0.5)) +
-  geom_hline(yintercept = 0, linetype = "dashed", color = "white") +
-  labs(x = "λ", y = paste0("VOR(", label_term, ") - VOR(No ", label_term, ")"),
+  geom_hline(yintercept = 0, linetype = "dashed", color = abline_color) +
+  labs(x = "Social interaction rate", y = paste0("VOR(", label_term, ") - VOR(No ", label_term, ")"),
        title = paste0("Pr(Include ", label_term, ") at equilibrium (Pr(swimmer) = 0.5)")) +
   scale_x_continuous(breaks = seq(1, 10, by = 1)) +
   theme_bw()
-ggsave(paste0("plots/2tasks_heatmap_p_include_shortcut_k_utility_taskprob0.5_", RUN_ID, ".png"), p05, width = 5, height = 3.5, dpi = 150)
+ggsave(paste0("plots/2tasks_heatmap_p_include_shortcut_k_utility_taskprob0.5_", RUN_ID, ".png"), p05, width = 5, height = 3.5, dpi = 300)
 """
 
 
@@ -208,17 +209,17 @@ df_heat_05.freq_full = df_heat_05.freq_end
 df_heat_05.rare_task_prob = getindex.(df_heat_05.task_probs, 2)
 df_heat_05.vor_differential = df_heat_05.rare_task_prob .- 0.5
 df_heat_05 = select(df_heat_05, :k, :vor_differential, :freq_full)
-@rput df_heat_05 RUN_ID label_term fill_high
+@rput df_heat_05 RUN_ID label_term fill_high abline_color
 R"""
 library(ggplot2)
 p05 <- ggplot(df_heat_05, aes(x = k, y = vor_differential, fill = freq_full)) +
   geom_tile() +
   scale_fill_gradient(low = "white", high = fill_high, limits = c(0, 1), name = paste0("Pr(Include ", label_term, ")")) +
   scale_y_continuous(limits = c(-0.5, 0.5)) +
-  geom_hline(yintercept = 0, linetype = "dashed", color = "white") +
-  labs(x = "λ", y = paste0("VOR(", label_term, ") - VOR(No ", label_term, ")"),
-       title = paste0("Pr(Include ", label_term, ") at equilibrium (ψ = 0.5)")) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = abline_color) +
+  labs(x = "Social interaction rate", y = paste0("VOR(", label_term, ") - VOR(No ", label_term, ")"),
+       title = paste0("Pr(Include ", label_term, ") at equilibrium (cognitive cost = 0.5)")) +
   scale_x_continuous(breaks = seq(1, 10, by = 1)) +
   theme_bw()
-ggsave(paste0("plots/2tasks_heatmap_p_include_shortcut_k_utility_lambda0.5_", RUN_ID, ".png"), p05, width = 5, height = 3.5, dpi = 150)
+ggsave(paste0("plots/2tasks_heatmap_p_include_shortcut_k_utility_lambda0.5_", RUN_ID, ".png"), p05, width = 5, height = 3.5, dpi = 300)
 """
